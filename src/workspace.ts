@@ -60,6 +60,36 @@ export function expandHome(input: string, home = homedir()): string {
 }
 
 /**
+ * One path's canonical form, falling back to its resolved form when it cannot
+ * be read. Configuration supplies both the home and the allowed roots, and a
+ * comparison between a canonical candidate and an uncanonical root silently
+ * accepts (or refuses) the wrong directory — a symlinked home being the case
+ * that matters.
+ * @param path - an absolute path, possibly containing `~` already expanded.
+ * @returns the real path, or the resolved input when it does not exist.
+ */
+export function canonicalDirectory(path: string): string {
+  try {
+    return realpathSync(path)
+  } catch {
+    return resolve(path)
+  }
+}
+
+/**
+ * Canonicalize the allowed workspace roots, expanding a leading `~`.
+ * @param roots - the configured prefixes, if any.
+ * @param home - the home a `~` prefix resolves against.
+ * @returns the prefixes every containment check compares against.
+ */
+export function canonicalRoots(
+  roots: readonly string[] | undefined,
+  home = homedir(),
+): string[] {
+  return (roots ?? []).map(root => canonicalDirectory(expandHome(root, home)))
+}
+
+/**
  * Why a directory can never be a workspace, however permissive the roots are.
  * These are the directories a `/cd` typo or a lazy shortcut lands on — and an
  * agent whose sandbox writes "the workspace" must not have that be the
@@ -178,11 +208,11 @@ export class ChatWorkspaces {
 
   constructor(options: ChatWorkspacesOptions) {
     this.defaultPath = options.defaultPath
-    this.roots = options.roots ?? []
+    this.home = options.home === undefined ? undefined : canonicalDirectory(options.home)
+    this.roots = canonicalRoots(options.roots, this.home ?? homedir())
     this.persist = options.persist ?? (async () => false)
     this.report = options.report ?? (() => {})
     this.probe = options.probe ?? probeDirectory
-    this.home = options.home
     this.known = options.known ?? (() => [])
     this.sessionPrefix = options.sessionPrefix
     this.epochOf = options.epochOf ?? (() => 0)

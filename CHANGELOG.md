@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.3.0 — 2026-12-07
+
+Ported to DeepSeek Harness `0.2.3-alpha.4`. Every host contract this channel
+uses was re-read against that release; the service and event surfaces it calls
+still match, and the one companion the host removed is gone.
+
+### Added
+- `/ls [目录]` browses a directory without spending an agent turn. A bare `/ls`
+  reads the conversation's current workspace, `/ls <path>` accepts an absolute,
+  `~`, or relative path, and `..` is offered where it is a legal destination.
+  Each directory is a pressable row on a card, and a directory reached with
+  `/ls <path>` offers a "switch to this directory" row of its own; pressing one
+  performs exactly the same switch as `/cd` — persisted per conversation,
+  releasing the live agent, retiring a `/sessions` pick, and repainting at the
+  new directory — while files are named as context without becoming
+  destinations. The `/cd` guards still
+  decide what can be browsed and entered: a listing outside `workspaceRoots` is
+  refused unless it is the conversation's own workspace, and the filesystem root
+  or a home directory is never listed or offered as a switch target — even when
+  it is the conversation's current workspace. A directory the guards would
+  refuse is still listed, but states that it is not switchable instead of
+  offering a dead press. The command is listed in `/help` and on the bot's slash
+  panel.
+
+### Changed
+- `engines.dsh` now declares `^0.2.3-alpha.4`, which is what the launcher reads
+  first; `engines.node` follows the host's Node 24.22.3 / 26.13.1 floor, and the
+  cordis peer plus the development storage packages track the running release
+  (`@deepseek-ai/cordis` `^4.2.0-alpha.3`, `@deepseek-ai/dsh-storage*`
+  `0.2.3-alpha.4`); `@deepseek-ai/schemastery` and `zod` follow the host's
+  `3.20.0-alpha.3` / `4.6.6` so the plugin's Config and domain schemas are
+  validated by the same major versions the launcher uses.
+- The host-contract header in `src/host.ts` records `0.2.3-alpha.4` as the
+  release the structural copies were last checked against.
+
+### Fixed
+- `/model use` and `/model reset` reach the session again. Since dsh
+  `0.2.1-alpha.4` a recorded request or selection outranks the `agentOptions` a
+  resumed agent is created with, so the old resume-only switch persisted the
+  channel's mapping and kept running the previous route. The route is now also
+  applied through `agent.model.select()` during the agent's setup, which is the
+  host's documented point for fixing the next step's route. A route chosen on
+  another surface is left untouched until this chat explicitly runs `/model use`
+  or `/model reset`; a reset is recorded explicitly so it can clear such a
+  choice.
+
+### Removed
+- The `@nextnowlabs/dsh-lark/invariant` companion and its `./invariant` export.
+  dsh `0.2.0-rc.2` removed the `invariants` service and every
+  `<package>/invariant` entry point, so a companion that injected that service
+  could never mount again.
+
 ## 0.2.0 — 2026-10-20
 
 ### Added

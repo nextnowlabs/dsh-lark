@@ -155,6 +155,19 @@ export class ChatModels {
     return this.routeFor(key) === undefined
   }
 
+  /**
+   * Whether this conversation explicitly asked for the deployment default.
+   *
+   * "Never chose" and "chose the default" both read as no route, but they are
+   * different instructions to a resumed session: the first leaves a route
+   * chosen on another surface alone, the second replaces it.
+   * @param key - conversation key.
+   * @returns true only for a recorded reset.
+   */
+  isReset(key: string): boolean {
+    return this.entries.get(key) === DEFAULT_MARKER
+  }
+
   /** Point one conversation at a route. */
   async set(key: string, route: ModelRoute): Promise<RouteChange> {
     return this.record(key, serializeRoute(route))
@@ -162,11 +175,14 @@ export class ChatModels {
 
   /** Return one conversation to the deployment default. */
   async reset(key: string): Promise<RouteChange> {
-    return this.record(key, DEFAULT_MARKER)
+    // Explicit even when no route was recorded: "reset" is an instruction for
+    // the session's NEXT step, and that session may carry a route chosen on
+    // another surface which a bare absence cannot clear.
+    return this.record(key, DEFAULT_MARKER, true)
   }
 
-  private async record(key: string, value: string): Promise<RouteChange> {
-    const changed = (this.entries.get(key) ?? DEFAULT_MARKER) !== value
+  private async record(key: string, value: string, force = false): Promise<RouteChange> {
+    const changed = force || (this.entries.get(key) ?? DEFAULT_MARKER) !== value
     this.entries.set(key, value)
     let durable = true
     if (changed) {

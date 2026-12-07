@@ -12,9 +12,10 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)))
  * one crash that reached a live deployment lived exactly there: a bundler
  * chunk two entries shared (`lib/version-*.js`) that an enumerating `files`
  * list did not ship, so every install crash-looped on ERR_MODULE_NOT_FOUND.
- * These tests pack for real and hold the tarball to two invariants: nothing
- * the build emitted is missing, and no shipped module imports a relative path
- * the tarball does not carry.
+ * These tests pack for real and hold the tarball to two rules: nothing the
+ * build emitted is missing, and no shipped module imports a relative path the
+ * tarball does not carry. The manifest and companion tests below answer the
+ * same question for the release metadata and entry points.
  */
 describe('packed tarball', () => {
   const stage = mkdtempSync(join(tmpdir(), 'pack-'))
@@ -51,6 +52,18 @@ describe('packed tarball', () => {
 })
 
 describe('built entries', () => {
+  it('declares the host version it was ported to', () => {
+    const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
+      engines?: { node?: string; dsh?: string }
+      peerDependencies?: Record<string, string>
+    }
+    // `engines.dsh` is what the launcher reads first; without it a plugin is
+    // accepted by any host that can load its modules.
+    expect(manifest.engines?.dsh).toBe('^0.2.3-alpha.4')
+    expect(manifest.engines?.node).toBe('^24.22.3 || >=26.13.1')
+    expect(manifest.peerDependencies?.['@deepseek-ai/cordis']).toBe('^4.2.0-alpha.3')
+  })
+
   it('lib/index.js imports and keeps the loader surface', async () => {
     const entry = (await import(join(root, 'lib', 'index.js'))) as Record<string, unknown>
     expect(entry.name).toBe('lark-channel')
@@ -60,8 +73,14 @@ describe('built entries', () => {
     expect('default' in entry).toBe(false)
   })
 
-  it('lib/invariant.js imports', async () => {
-    const invariant = (await import(join(root, 'lib', 'invariant.js'))) as Record<string, unknown>
-    expect(typeof invariant.apply).toBe('function')
+  it('ships no runtime invariant companion', () => {
+    // dsh 0.2.0-rc.2 removed the `invariants` service and every `./invariant`
+    // companion subpath, so a package still exporting one would ship a module
+    // no composition can mount.
+    const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
+      exports?: Record<string, unknown>
+    }
+    expect(manifest.exports?.['./invariant']).toBeUndefined()
+    expect(existsSync(join(root, 'src', 'invariant.ts'))).toBe(false)
   })
 })

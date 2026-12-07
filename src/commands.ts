@@ -13,6 +13,7 @@ import type { HostAgent, HostAgentCancelCause, HostCommands } from './host.ts'
 import { GET_COMMAND } from './outbound-file.ts'
 import { SESSIONS_COMMAND } from './sessions.ts'
 import { CD_COMMAND, WS_COMMAND } from './workspace.ts'
+import { LS_COMMAND } from './listing.ts'
 import { MODEL_COMMAND } from './model.ts'
 import { AGENT_COMMAND } from './agent-preset.ts'
 import { STATUS_COMMAND } from './status.ts'
@@ -75,6 +76,7 @@ export function helpText(commands: HostCommands | undefined, agent: HostAgent): 
     `\`/${STOP_COMMAND}\` — 停止当前任务`,
     `\`/${CD_COMMAND} <路径>\` — 切换本会话的工作区目录`,
     `\`/${WS_COMMAND}\` — 查看可用工作区`,
+    `\`/${LS_COMMAND} [目录]\` — 列出目录内容，点目录即切换工作区`,
     `\`/${GET_COMMAND} <路径>\` — 把工作区里的文件发到聊天`,
     `\`/${MODEL_COMMAND}\` — 查看或切换本会话模型`,
     `\`/${AGENT_COMMAND}\` — 查看或切换本会话的 Agent 预设（切换会开新会话）`,

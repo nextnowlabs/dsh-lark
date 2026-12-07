@@ -55,15 +55,20 @@ export interface Config {
   /** Absolute workspace directory for chat-driven agents; defaults to the host process cwd. */
   cwd?: string
   /**
-   * Directory prefixes `/cd` may point a conversation at; empty allows any
-   * existing directory. The platform already decides who can reach the bot at
-   * all, so this only narrows where those people may aim it — set it when the
-   * bot serves a room whose members should not roam the filesystem.
+   * Directory prefixes `/cd` may point a conversation at and `/ls` may list;
+   * empty allows any existing directory except the guarded roots and home. The
+   * platform already decides who can
+   * reach the bot at all, so this only narrows where those people may aim it —
+   * set it when the bot serves a room whose members should not roam the
+   * filesystem. A conversation's own workspace is listable even outside these
+   * roots, so a deployment default outside them still answers a bare `/ls`;
+   * the filesystem root and a home directory are never listed, current or not.
    */
   workspaceRoots?: string[]
   /**
    * Managed state, not configuration, and no longer where new values land: the
-   * workspace each conversation was `/cd`-ed to, keyed by conversation key.
+   * workspace each conversation was `/cd`-ed or `/ls`-pressed to, keyed by
+   * conversation key.
    *
    * Read as a SEED for this channel's own durable store, per key, so a
    * conversation moved after the upgrade is not dragged back to where a

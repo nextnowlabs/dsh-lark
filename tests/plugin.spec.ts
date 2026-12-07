@@ -1,20 +1,19 @@
-import { mkdtempSync, realpathSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmdirSync, writeFileSync } from 'node:fs'
 import { chmod, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
-import { Context } from '@deepseek-ai/cordis'
 import type { CardActionEvent, NormalizedMessage, SendOptions } from '@larksuite/channel'
 import * as plugin from '../src/index.ts'
 import { GET_COMMAND, SEND_FILE_TOOL } from '../src/outbound-file.ts'
 import { QUESTION_TIMEOUT_MS } from '../src/questions.ts'
 import { parseRoute } from '../src/model.ts'
-import * as invariant from '../src/invariant.ts'
 import type { HostApprovalOutcome, HostApprovalRequest } from '../src/host.ts'
 import type { RegisterAppPort, RegisterAppRequest } from '../src/onboarding.ts'
 import { stripToolCallMarkup } from '../src/outbound.ts'
 import { workspaceSessionId } from '../src/workspace.ts'
+import { LS_ACTION, LS_COMMAND } from '../src/listing.ts'
 import {
   approvalValueFromCard,
   cardControls,
@@ -1524,9 +1523,11 @@ describe('dsh-lark', () => {
       await harness.fake.emitMessage(fakeMessage())
       // Typing `/` should offer these without anyone having to know them.
       await vi.waitFor(() => { expect(harness.fake.panelCreated).toContain('clear') })
-      expect(harness.fake.panelCreated).toEqual(
-        expect.arrayContaining(['clear', 'compact', 'stop', 'help']),
-      )
+      await vi.waitFor(() => {
+        expect(harness.fake.panelCreated).toEqual(
+          expect.arrayContaining(['clear', 'compact', 'stop', 'help', 'ls']),
+        )
+      })
       await harness.dispose()
     })
 
@@ -2530,6 +2531,12 @@ describe('dsh-lark', () => {
       await harness.fake.emitMessage(fakeMessage({ content: 'hi' }))
       await vi.waitFor(() => { expect(harness.agents.created).toHaveLength(1) })
       const original = harness.agents.created[0]!
+      // Put the session the press will leave into a running turn, so a release
+      // that captured the wrong id is visible in the run-state map.
+      harness.ctx.emit('session/event', original.agent.session, {
+        type: 'step/start',
+        data: { turn: 1, step: 1 },
+      })
       expect(original.sessionId).toBe('lark-oc_chat_1')
 
       // /cd releases the bound agent and persists the mapping before replying.
@@ -2621,6 +2628,138 @@ describe('dsh-lark', () => {
       await harness.dispose()
     })
 
+    it('lists a directory and switches workspace from a pressed row', async () => {
+      const base = realpathSync(mkdtempSync(join(tmpdir(), 'ls-')))
+      const alpha = join(base, 'alpha')
+      mkdirSync(alpha)
+      mkdirSync(join(base, 'beta'))
+      writeFileSync(join(base, 'README.md'), 'x')
+      const store = createFakeStorage()
+      const harness = await mountChannel({}, { storage: store.storage })
+      await vi.waitFor(() => { expect(harness.fake.state.subscriptions).toBe(INBOUND_SUBSCRIPTIONS) })
+      await harness.fake.emitMessage(fakeMessage({ content: 'hi' }))
+      await vi.waitFor(() => { expect(harness.agents.created).toHaveLength(1) })
+      const original = harness.agents.created[0]!
+
+      await harness.fake.emitMessage(fakeMessage({ content: `/${LS_COMMAND} ${base}` }))
+      await vi.waitFor(() => { expect(harness.fake.sent.some(m => 'card' in m.input)).toBe(true) })
+      const card = harness.fake.sent.at(-1)!.input as { card: object }
+      const controls = cardControls(card.card)
+      expect(controls.map(control => control.label)).toEqual(expect.arrayContaining(['alpha', 'beta']))
+      // Files are context, not destinations: a shell's `ls` shows them, but a
+      // pressable file would promise a workspace that cannot exist.
+      expect(controls.some(control => control.label === 'README.md')).toBe(false)
+      const alphaControl = controls.find(control => control.label === 'alpha')!
+      expect(alphaControl.value).toMatchObject({ kind: LS_ACTION, key: 'oc_chat_1', path: alpha })
+
+      const response = await harness.fake.emitCardAction(clickAction(alphaControl.value))
+      expect(response?.toast).toMatchObject({ content: '已切换工作区' })
+      await vi.waitFor(() => { expect(store.table('chat_workspaces')).toEqual({ oc_chat_1: alpha }) })
+      // The release was captured before the switch re-derived the id, so the
+      // agent in the directory being left is the one disposed.
+      expect(original.dispose).toHaveBeenCalledTimes(1)
+
+      // The next message reaches the directory's own durable session.
+      await harness.fake.emitMessage(fakeMessage({ content: 'go on' }))
+      await vi.waitFor(() => { expect(harness.agents.created).toHaveLength(2) })
+      expect(harness.agents.created[1]!.meta?.cwd).toBe(alpha)
+      expect(harness.agents.created[1]!.sessionId).toBe(workspaceSessionId('oc_chat_1', alpha))
+
+      // Returning to the original directory must not report a turn that was
+      // released on the way out as still running.
+      await harness.fake.emitMessage(fakeMessage({ content: `/cd ${realpathSync(process.cwd())}` }))
+      await vi.waitFor(() => { expect(sentText(harness)).toContain('已切回默认工作区') })
+      await harness.fake.emitMessage(fakeMessage({ content: '/status' }))
+      await vi.waitFor(() => { expect(sentText(harness)).toContain('尚未创建') })
+      expect(sentText(harness)).not.toContain('正在跑一轮任务')
+      await harness.dispose()
+    })
+
+    it('lists the current workspace for a bare /ls without spending an agent', async () => {
+      const harness = await mountChannel()
+      await harness.fake.emitMessage(fakeMessage({ content: `/${LS_COMMAND}` }))
+      await vi.waitFor(() => { expect(harness.fake.sent.some(m => 'card' in m.input)).toBe(true) })
+      const card = harness.fake.sent.at(-1)!.input as { card: object }
+      const texts = cardTexts(card.card).map(text => text.content)
+      expect(texts).toContain(realpathSync(process.cwd()))
+      expect(texts.some(content => content.startsWith('当前工作区：'))).toBe(true)
+      expect(harness.agents.created).toHaveLength(0)
+      await harness.dispose()
+    })
+
+    it('resolves a relative /ls argument against the conversation’s workspace', async () => {
+      const base = realpathSync(mkdtempSync(join(tmpdir(), 'ls-relative-')))
+      const child = join(base, 'child')
+      mkdirSync(join(child, 'grandchild'), { recursive: true })
+      const harness = await mountChannel()
+      await harness.fake.emitMessage(fakeMessage({ content: `/cd ${base}` }))
+      await vi.waitFor(() => { expect(sentText(harness)).toContain('已切换到') })
+
+      await harness.fake.emitMessage(fakeMessage({ content: `/${LS_COMMAND} child` }))
+      await vi.waitFor(() => { expect(harness.fake.sent.some(m => 'card' in m.input)).toBe(true) })
+      const card = harness.fake.sent.at(-1)!.input as { card: object }
+      expect(cardTexts(card.card).map(text => text.content)).toContain(child)
+      expect(cardControls(card.card).map(control => control.label)).toContain('grandchild')
+      await harness.dispose()
+    })
+
+    it('refuses a listing outside workspaceRoots without sending a card', async () => {
+      const inside = realpathSync(mkdtempSync(join(tmpdir(), 'ls-inside-')))
+      const outside = realpathSync(mkdtempSync(join(tmpdir(), 'ls-outside-')))
+      const harness = await mountChannel({ workspaceRoots: [inside] })
+      await harness.fake.emitMessage(fakeMessage({ content: `/${LS_COMMAND} ${outside}` }))
+      await vi.waitFor(() => { expect(sentText(harness)).toContain('不在允许的 workspaceRoots') })
+      expect(harness.fake.sent.some(message => 'card' in message.input)).toBe(false)
+      await harness.dispose()
+    })
+
+    it('refuses to list a workspace at the filesystem root', async () => {
+      const harness = await mountChannel({ cwd: '/' })
+      await harness.fake.emitMessage(fakeMessage({ content: `/${LS_COMMAND}` }))
+      await vi.waitFor(() => { expect(sentText(harness)).toContain('文件系统根目录') })
+      expect(harness.fake.sent.some(message => 'card' in message.input)).toBe(false)
+      expect(harness.agents.created).toHaveLength(0)
+      await harness.dispose()
+    })
+
+    it('refuses a directory that disappeared after its card was drawn', async () => {
+      const base = realpathSync(mkdtempSync(join(tmpdir(), 'ls-gone-')))
+      const alpha = join(base, 'alpha')
+      mkdirSync(alpha)
+      const store = createFakeStorage()
+      const harness = await mountChannel({}, { storage: store.storage })
+      await vi.waitFor(() => { expect(harness.fake.state.subscriptions).toBe(INBOUND_SUBSCRIPTIONS) })
+      await harness.fake.emitMessage(fakeMessage({ content: `/${LS_COMMAND} ${base}` }))
+      await vi.waitFor(() => { expect(harness.fake.sent.some(m => 'card' in m.input)).toBe(true) })
+      const card = harness.fake.sent.at(-1)!.input as { card: object }
+      const alphaControl = cardControls(card.card).find(control => control.label === 'alpha')!
+      rmdirSync(alpha)
+
+      const response = await harness.fake.emitCardAction(clickAction(alphaControl.value))
+      expect(response?.toast).toMatchObject({ content: '这个目录不存在或不能作为工作区' })
+      expect(store.table('chat_workspaces')).toEqual({})
+      await harness.dispose()
+    })
+
+    it('refuses a directory press from an unauthorized operator', async () => {
+      const base = realpathSync(mkdtempSync(join(tmpdir(), 'ls-auth-')))
+      mkdirSync(join(base, 'alpha'))
+      const store = createFakeStorage()
+      const harness = await mountChannel({ senderAllowlist: [SENDER_ID] }, { storage: store.storage })
+      await vi.waitFor(() => { expect(harness.fake.state.subscriptions).toBe(INBOUND_SUBSCRIPTIONS) })
+      await harness.fake.emitMessage(fakeMessage({ content: `/${LS_COMMAND} ${base}` }))
+      await vi.waitFor(() => { expect(harness.fake.sent.some(m => 'card' in m.input)).toBe(true) })
+      const card = harness.fake.sent.at(-1)!.input as { card: object }
+      const alphaControl = cardControls(card.card).find(control => control.label === 'alpha')!
+
+      const response = await harness.fake.emitCardAction(
+        clickAction(alphaControl.value, { openId: 'ou_bystander' }),
+      )
+      expect(response?.toast).toMatchObject({ type: 'error', content: '你无权修改本会话' })
+      expect(store.table('chat_workspaces')).toEqual({})
+      await harness.dispose()
+    })
+
     it('switches the model on the SAME session: dispose, resume with new options', async () => {
       const store = createFakeStorage()
       const harness = await mountChannel({}, { storage: store.storage })
@@ -2630,6 +2769,9 @@ describe('dsh-lark', () => {
       await vi.waitFor(() => { expect(harness.agents.created).toHaveLength(1) })
       const original = harness.agents.created[0]!
       expect(original.agentOptions).toEqual({ provider: 'test-provider', model: 'test-model' })
+      // A fresh session has no recorded choice, so the create options are the
+      // route; nothing has to be appended to the log.
+      expect(original.agent.model.select).not.toHaveBeenCalled()
       // The session is stored by now, so the post-switch walk can RESUME it.
       harness.agents.resumable.add(original.sessionId)
 
@@ -2645,6 +2787,13 @@ describe('dsh-lark', () => {
       expect(resumed.sessionId).toBe(original.sessionId)
       expect(resumed.meta).toBeUndefined()
       expect(resumed.agentOptions).toEqual({ provider: 'next-provider', model: 'next-model' })
+      // The options alone are only a fallback since dsh 0.2.1-alpha.4; the
+      // channel's route is selected into the session so the switch lands even
+      // though the log already recorded a request.
+      expect(resumed.agent.model.select).toHaveBeenCalledWith({
+        provider: 'next-provider',
+        model: 'next-model',
+      })
       await harness.dispose()
     })
 
@@ -2654,6 +2803,51 @@ describe('dsh-lark', () => {
       await vi.waitFor(() => { expect(harness.agents.created).toHaveLength(1) })
       expect(harness.agents.created[0]!.agentOptions)
         .toEqual({ provider: 'stored-provider', model: 'stored-model' })
+      expect(harness.agents.created[0]!.agent.model.select).toHaveBeenCalledWith({
+        provider: 'stored-provider',
+        model: 'stored-model',
+      })
+      await harness.dispose()
+    })
+
+    it('leaves a route chosen on another surface alone until this chat chooses one', async () => {
+      const harness = await mountChannel({}, {
+        recordedModel: () => ({ provider: 'web-provider', model: 'web-model' }),
+      })
+      await harness.fake.emitMessage(fakeMessage({ content: 'hi' }))
+      await vi.waitFor(() => { expect(harness.agents.created).toHaveLength(1) })
+      // The host's recorded selection outranks `agentOptions`; overriding it
+      // here would drag a web-chosen model back to the deployment default on
+      // the first chat message.
+      expect(harness.agents.created[0]!.agent.model.select).not.toHaveBeenCalled()
+      await harness.dispose()
+    })
+
+    it('applies an explicit /model reset over a route chosen on another surface', async () => {
+      const store = createFakeStorage()
+      const harness = await mountChannel({}, {
+        storage: store.storage,
+        recordedModel: () => ({ provider: 'web-provider', model: 'web-model' }),
+      })
+      await vi.waitFor(() => { expect(harness.fake.state.subscriptions).toBe(INBOUND_SUBSCRIPTIONS) })
+      await harness.fake.emitMessage(fakeMessage({ content: 'hi' }))
+      await vi.waitFor(() => { expect(harness.agents.created).toHaveLength(1) })
+      const original = harness.agents.created[0]!
+      harness.agents.resumable.add(original.sessionId)
+      expect(original.agent.model.select).not.toHaveBeenCalled()
+
+      await harness.fake.emitMessage(fakeMessage({ content: '/model reset' }))
+      await vi.waitFor(() => { expect(sentText(harness)).toContain('已切回默认模型') })
+      expect(store.table('chat_models')).toEqual({ oc_chat_1: '' })
+
+      await harness.fake.emitMessage(fakeMessage({ content: 'still default?' }))
+      await vi.waitFor(() => { expect(harness.agents.created).toHaveLength(2) })
+      const resumed = harness.agents.created[1]!
+      expect(resumed.sessionId).toBe(original.sessionId)
+      expect(resumed.agent.model.select).toHaveBeenCalledWith({
+        provider: 'test-provider',
+        model: 'test-model',
+      })
       await harness.dispose()
     })
 
@@ -3764,12 +3958,14 @@ describe('dsh-lark', () => {
       await harness.fake.emitMessage(fakeMessage({ content: '/help' }))
       await vi.waitFor(() => { expect(sentText(harness)).toContain('/cd') })
       expect(sentText(harness)).toContain('/ws')
+      expect(sentText(harness)).toContain(`/${LS_COMMAND}`)
       expect(sentText(harness)).toContain(`/${GET_COMMAND}`)
       expect(sentText(harness)).toContain('/model')
       expect(sentText(harness)).toContain('/agent')
       expect(sentText(harness)).toContain('/status')
       await vi.waitFor(() => { expect(harness.fake.panelCreated).toContain('cd') })
       expect(harness.fake.panelCreated).toContain('ws')
+      expect(harness.fake.panelCreated).toContain(LS_COMMAND)
       expect(harness.fake.panelCreated).toContain(GET_COMMAND)
       expect(harness.fake.panelCreated).toContain('model')
       expect(harness.fake.panelCreated).toContain('agent')
@@ -4263,19 +4459,4 @@ describe('dsh-lark', () => {
     }
   })
 
-  it('registers the invariant companion through its local host contract', async () => {
-    const ctx = new Context()
-    const unregister = vi.fn()
-    const register = vi.fn<(packageName: string, installer: unknown) => () => void>(() => unregister)
-    const removeService = ctx.provide('invariants', { register })
-
-    const fiber = await ctx.plugin(invariant)
-    expect(register).toHaveBeenCalledTimes(1)
-    expect(register.mock.calls[0]?.[0]).toBe('@nextnowlabs/dsh-lark')
-    expect(typeof register.mock.calls[0]?.[1]).toBe('function')
-
-    await fiber.dispose()
-    expect(unregister).toHaveBeenCalledTimes(1)
-    await removeService()
-  })
 })

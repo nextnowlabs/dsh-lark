@@ -18,12 +18,14 @@
         appSecret: !!js process.env.LARK_APP_SECRET
         # domain: https://open.larksuite.com   # default is Feishu
         # cwd: an absolute workspace directory  # default is the host process cwd
-        # workspaceRoots: []   # directory prefixes /cd may enter; empty = any
+        # workspaceRoots: []   # directory prefixes /cd and /ls may reach; empty = any
+        #                      # except the filesystem root and a home directory
         # chatWorkspaces: {}   # read as a SEED for the state domain below, once;
-        # chatModels: {}       # /cd and /model write there, not here. Listed at
-        # chatEpochs: {}       # all so a deployment upgraded from a settings.yaml
-        # chatSessions: {}     # section — which dsh imports into this row — keeps
-        # chatPresets: {}      # its per-conversation state. Do not hand-edit.
+        # chatModels: {}       # /cd, an /ls press, and /model write there, not
+        # chatEpochs: {}       # here. Listed at all so a deployment upgraded
+        # chatSessions: {}     # from a settings.yaml section — which dsh imports
+        # chatPresets: {}      # into this row — keeps its per-conversation state.
+        #                      # Do not hand-edit.
         # provider: deepseek                    # default is the host agentDefaultModel
         # model: deepseek-chat
         # preset: standard                      # default agent preset; /agent
@@ -53,10 +55,3 @@
         # groupAllowlist: []    # empty serves any group
         # approvers: []         # empty lets whoever drives a chat approve;
         #                       # settled cards best-effort name the decider, else show open_id
-
-    # The invariant companion stays out of the default patch: the shipped
-    # dsh-base/web profiles compose no `invariants` service (it comes from the
-    # host's runtime-diagnostics composition), and a row waiting on the absent
-    # service fails the whole tree at boot. Diagnostic compositions add:
-    #   - id: lark-channel-invariant
-    #     name: '@nextnowlabs/dsh-lark/invariant'

@@ -5,7 +5,7 @@
  * supplies the real implementations at runtime. Field shapes mirror
  * `@deepseek-ai/dsh-agent`, `@deepseek-ai/dsh-session`,
  * `@deepseek-ai/dsh-user-approval`, and `@deepseek-ai/dsh-storage-domain` as of
- * dsh 0.1.7-alpha.2.
+ * dsh 0.2.3-alpha.4.
  *
  * Each interface is a SUBSET of the host's own type: a field this plugin never
  * reads is left out rather than mirrored, which keeps a host addition from
@@ -205,6 +205,26 @@ export interface HostAgent {
   /** The single identity shared with {@link session}. */
   readonly id: string
   readonly session: HostSession
+  /**
+   * The host's durable model selection, when the release carries one.
+   *
+   * Since dsh `0.2.1-alpha.4` a recorded request or selection OUTRANKS the
+   * `agentOptions` a resumed agent is created with, so a channel that changes
+   * the route of an existing session must select it here as well. Optional
+   * because the contract reaches this plugin as an object rather than a
+   * dependency range: an older host simply has no such member, and the resume
+   * options remain its only route input.
+   */
+  readonly model?: {
+    /** The recorded choice, or undefined when nothing has selected or run yet. */
+    readonly current?: () => { readonly provider: string; readonly model: string } | undefined
+    /** Record a choice for the next step; a no-op when it already matches. */
+    readonly select: (selection: {
+      readonly provider: string
+      readonly model: string
+      readonly reasoningEffort?: string
+    }) => void
+  }
   /** Queue an ordinary follow-up turn and wake the driver. */
   followup(message: HostUserMessage): void
   /**

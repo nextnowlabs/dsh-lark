@@ -75,6 +75,14 @@ import type { Authorization } from './authorization.ts'
 import { commandName, HELP_COMMAND, isCommandLine, runCommandLine, STOP_COMMAND } from './commands.ts'
 import { CD_COMMAND, ChatWorkspaces, runWorkspaceCommand, WS_COMMAND } from './workspace.ts'
 import {
+  listDirectory,
+  listingActionValue,
+  listingCard,
+  LS_COMMAND,
+  runListingCommand,
+} from './listing.ts'
+import type { ListingActionValue } from './listing.ts'
+import {
   ChatSessionPicks,
   offerSessions,
   sessionActionValue,
@@ -861,6 +869,8 @@ export function installBridge(
    */
   const pathBySession = new Map<string, string>()
   const routeBySession = new Map<string, HostAgentOptions>()
+  /** Session ids whose conversation explicitly asked for the deployment default. */
+  const resetBySession = new Set<string>()
   /**
    * The conversation each session id was derived for. Composition reads it to
    * find the conversation's Agent preset: the ladder is keyed by session id
@@ -888,6 +898,8 @@ export function installBridge(
     const route = chatModels.routeFor(key)
     if (route === undefined) routeBySession.delete(id)
     else routeBySession.set(id, route)
+    if (chatModels.isReset(key)) resetBySession.add(id)
+    else resetBySession.delete(id)
     return id
   }
 
@@ -1252,6 +1264,43 @@ export function installBridge(
             : createPreset
           if (preset !== undefined) await presets.mount(agentCtx, preset.id)
         }
+        // A recorded request or selection outranks the `agentOptions` a
+        // resumed agent is created with, so the conversation's own route has
+        // to reach the session too — otherwise `/model use` would persist in
+        // this channel and silently keep running the old route. Setup is the
+        // host's documented moment: the step's fixed route is chosen before
+        // the first prompt, and `select()` is a no-op when it already matches.
+        const explicit = routeBySession.get(agent.session.id)
+        const reset = resetBySession.has(agent.session.id)
+        // No conversation choice at all is NOT the same as a reset: a session
+        // whose route was chosen on the web or in the CLI keeps it, and only a
+        // `/model` choice — route or reset — replaces it.
+        const desired = explicit ?? (reset ? modelSelection() : undefined)
+        if (
+          agent.model !== undefined && desired !== undefined
+          && desired.provider !== undefined && desired.provider !== ''
+          && desired.model !== undefined && desired.model !== ''
+        ) {
+          // A conversation route is always applied, and a deployment route is
+          // applied only when the session's own recorded choice differs from
+          // it — or when that choice cannot be read at all, in which case
+          // leaving it alone would make `/model reset` a no-op.
+          let differs = explicit !== undefined || reset
+          try {
+            const current = agent.model.current?.()
+            differs = differs || (current !== undefined
+              && (current.provider !== desired.provider || current.model !== desired.model))
+          } catch {
+            differs = true
+          }
+          if (differs) {
+            try {
+              agent.model.select({ provider: desired.provider, model: desired.model })
+            } catch (error) {
+              notify(`lark-channel: applying the model route to ${agent.session.id} failed: ${String(error)}`)
+            }
+          }
+        }
         composeChatAgent(agentCtx, config, askQuestions, planReview, sendFilePorts, botSelf())
       },
     }
@@ -1466,6 +1515,7 @@ export function installBridge(
       { name: STOP_COMMAND, description: '停止当前任务' },
       { name: CD_COMMAND, description: '切换本会话的工作区目录' },
       { name: WS_COMMAND, description: '查看可用工作区' },
+      { name: LS_COMMAND, description: '浏览并切换工作区目录' },
       { name: GET_COMMAND, description: '把工作区里的文件发到聊天' },
       { name: MODEL_COMMAND, description: '查看或切换本会话模型' },
       { name: AGENT_COMMAND, description: '查看或切换本会话的 Agent 预设（切换会开新会话）' },
@@ -1588,6 +1638,7 @@ export function installBridge(
       runningBySession.delete(releasedId)
       callSnapshots.delete(releasedId)
       aimBySession.delete(releasedId)
+      resetBySession.delete(releasedId)
       questions.cancelSession(releasedId)
     }
   }
@@ -1864,6 +1915,7 @@ export function installBridge(
     const channelCommand = commandName(msg.content)
     if (
       channelCommand === CD_COMMAND || channelCommand === WS_COMMAND
+      || channelCommand === LS_COMMAND
       || channelCommand === MODEL_COMMAND || channelCommand === AGENT_COMMAND
       || channelCommand === STATUS_COMMAND
       || channelCommand === NEW_COMMAND || channelCommand === GET_COMMAND
@@ -1871,6 +1923,18 @@ export function installBridge(
     ) {
       try {
         const key = conversation
+        // Listing a directory reads the workspace the conversation is already
+        // in, so it belongs beside `/get`: neither changes the conversation's
+        // identity, and releasing the live agent to answer would throw a turn's
+        // context away for a read.
+        if (channelCommand === LS_COMMAND) {
+          const reply = await runListingCommand(msg.content, subjectOf(msg), chatWorkspaces, {
+            roots: config.workspaceRoots,
+          })
+          await port.send(msg.chatId, 'card' in reply ? { card: reply.card } : { markdown: reply.markdown })
+            .catch(reportSendFailure)
+          return
+        }
         // Answered before the release below is even derived: `/get` does not
         // change this conversation's identity — it reads one file out of the
         // directory the conversation already runs in — so releasing its agent
@@ -2437,6 +2501,8 @@ export function installBridge(
     if (preset !== undefined) return switchPresetFromCard(preset, evt)
     const session = sessionActionValue(evt.action.value)
     if (session !== undefined) return continueSession(session, evt)
+    const directory = listingActionValue(evt.action.value)
+    if (directory !== undefined) return switchWorkspaceFromCard(directory, evt)
     const refresh = statusActionValue(evt.action.value)
     if (refresh !== undefined) {
       const refusal = refuseControlClick(refresh, evt)
@@ -2633,6 +2699,55 @@ export function installBridge(
       // did — which row is current — is read fresh below.
       card: { type: 'raw', data: await sessionPicker(subjectOfValue(value), '', offered) },
     }
+  }
+
+  /**
+   * Switch this conversation's workspace from a directory row.
+   *
+   * The payload is not trusted: a card outlives the filesystem it was drawn
+   * from, and a directory can be removed, renamed, or made illegal by a
+   * configuration edit between render and press. {@link ChatWorkspaces.switch}
+   * re-probes the target and applies the same guards `/cd` does, so a press is
+   * exactly a `/cd` with the path already known.
+   * @param value - the payload the pressed row carried.
+   * @param evt - the click, for authorization and the operator log.
+   * @returns the toast and the repainted browser.
+   */
+  const switchWorkspaceFromCard = async (
+    value: ListingActionValue,
+    evt: CardActionEvent,
+  ): Promise<CardActionResponse> => {
+    const refusal = refuseControlClick(value, evt)
+    if (refusal !== undefined) {
+      notify(`lark-channel: rejected a directory switch: ${refusal}`)
+      return { toast: toast('error', TOAST.notYours) }
+    }
+    // Capture the release BEFORE the switch moves the conversation: `releaseFor`
+    // reads the session id it has to cancel at the moment it is called, and a
+    // directory change re-derives that id. `/cd` captures the same way.
+    const release = releaseFor(value.key)
+    const result = await chatWorkspaces.switch(value.key, value.path)
+    if (!result.ok) {
+      notify(`lark-channel: rejected a directory switch for ${value.key}: ${result.reason}`)
+      return { toast: toast('error', TOAST.directoryGone) }
+    }
+    if (result.changed) {
+      // A directory change is a session change, exactly as it is for `/cd`:
+      // both the agent and any explicit session pick belong to the directory
+      // being left. The pick is retired only where the switch actually landed.
+      await chatSessionPicks.set(value.key, undefined)
+      await release()
+      notify(`lark-channel: ${value.key} switched to ${result.path} from a directory card`)
+    }
+    const current = chatWorkspaces.pathFor(value.key)
+    const repainted = await listDirectory(current, { current, roots: config.workspaceRoots })
+    const copy = result.changed ? TOAST.directorySwitched : TOAST.directoryCurrent
+    return repainted.ok
+      ? {
+          toast: toast(result.changed ? 'success' : 'info', copy),
+          card: { type: 'raw', data: listingCard(repainted.listing, subjectOfValue(value)) },
+        }
+      : { toast: toast(result.changed ? 'success' : 'info', copy) }
   }
 
   /**

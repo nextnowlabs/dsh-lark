@@ -48,6 +48,7 @@ Look around:
 ```text
 /status
 /ws
+/ls
 /cd my-project
 /model
 /agent
@@ -67,7 +68,7 @@ The work shows up in Feishu as it happens, and anything needing you arrives as a
 |---|---|
 | Durable sessions | Survive a restart; the next message continues where you were, and `/new` starts over in place |
 | Continue a session | `/sessions` lists what this conversation may continue in its workspace — its own history, plus sessions opened in the web UI or CLI — and one press switches to it; `/cd` and `/new` return it to the derived session |
-| Workspaces | `/ws` lists, `/cd` switches; returning to one resumes the work you left there |
+| Workspaces | `/ws` lists known workspaces, `/ls [directory]` browses a directory and one press switches to it, and `/cd` switches directly; returning to one resumes the work you left there |
 | Model switching | `/model` opens a picker; the session and its context carry over, and the default is one press away |
 | Agent preset switching | `/agent` opens a picker for the built-in and custom agent presets; a preset cannot change mid-session, so a switch starts a new session (the old one stays reachable through `/sessions`) |
 | Native run view | Reasoning, tool calls, and results as a thinking process, with the answer sent on its own |
@@ -85,6 +86,7 @@ The work shows up in Feishu as it happens, and anything needing you arrives as a
 |---|---|
 | `/status` | Show and refresh workspace, model, and session; context and tokens where available |
 | `/ws` | List the workspaces this channel can reach |
+| `/ls [directory]` | List the current (or named) directory and switch workspace with one press; a relative path resolves against the current workspace |
 | `/cd <name or path>` | Switch this conversation's workspace |
 | `/get <path>` | Send a workspace file to the chat |
 | `/model` | Open the model picker |
@@ -153,7 +155,7 @@ dsh web
 <summary>Permissions and advanced options</summary>
 
 - The app's visibility scope decides who can reach the bot at all; `senderAllowlist`, `groupAllowlist`, and `approvers` narrow it further.
-- `workspaceRoots` fences the directories a chat may switch into.
+- `workspaceRoots` fences the directories a chat may switch into or browse; the conversation's own workspace stays browsable even outside them, but the filesystem root, a home directory, and a home's parent are never listed.
 - `sessionScope` is `chat`, `chat-thread`, or `chat-sender`.
 - `preset` names the deployment's default agent preset (meaningful only where the host composes an `agentPresets` roster); a conversation's `/agent` choice outranks it and persists. A preset decides the agent's tools and prompt sections, and the host only allows it to be chosen before the session's first turn — so `/agent` always starts a new session, with the old one still reachable through `/sessions`. Resuming a stored session joins the preset its log records, never today's configured default.
 - `instance` names an extra bot row; the first stays unnamed, which keeps its settings and sessions exactly where they are.
@@ -169,14 +171,14 @@ dsh web
 - The single-file ceiling defaults to 20 MiB, set separately for each direction with `maxReceiveFileBytes` and `maxSendFileBytes`; documents (pdf / xlsx / docx) only ever arrive as a download with no online preview, because the upstream SDK uploads every general file as the `stream` type instead of inferring one from the extension.
 - Voice messages land on disk like any other file; nothing transcribes them.
 - Configuration IS the `config` of this plugin's row in the profile patch (`~/.dsh/profiles/<profile>/cordis.patch.yml`), which is also what Settings → Plugins edits; the host hot-reloads the row, so no manual restart is needed.
-- A conversation's own state (the `/cd` workspace, the `/model` route, the `/agent` preset, the `/new` epoch, the `/session` pick) is not configuration: it lives in the host's `storageDomain`. A deployment that composes no storage still runs — such switches simply last for the process, and each command says so in its reply.
+- A conversation's own state (the workspace reached by `/cd` or an `/ls` press, the `/model` route, the `/agent` preset, the `/new` epoch, the `/session` pick) is not configuration: it lives in the host's `storageDomain`. A deployment that composes no storage still runs — such switches simply last for the process, and each command says so in its reply.
 
 </details>
 
 ## Requirements
 
-- Node.js `^22.19.0 || >=24`
-- DeepSeek Harness `0.1.7-alpha.2` or newer
+- Node.js `^24.22.3 || >=26.13.1`
+- DeepSeek Harness `0.2.3-alpha.4` or a newer `0.2.x` release
 - A Feishu or Lark tenant
 
 A native thinking process needs Feishu PC 7.70 / mobile 7.74 or newer; older clients can use `output: 'stream'`.

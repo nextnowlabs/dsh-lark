@@ -193,9 +193,21 @@ describe('runModelCommand', () => {
     const reply = markdownOf(await runModelCommand('/model reset', SUBJECT, store, ports))
     expect(reply).toContain('已切回默认模型')
     expect(state.releases).toBe(1)
+    // A reset is an explicit instruction even when no route was recorded: the
+    // session's next step may carry a route chosen on another surface.
     expect(markdownOf(await runModelCommand('/model reset', SUBJECT, store, ports)))
-      .toContain('已在使用默认模型')
+      .toContain('已切回默认模型')
+    expect(store.isReset('chat')).toBe(true)
     expect(markdownOf(await runModelCommand('/model frobnicate', SUBJECT, store, ports))).toContain('用法')
+  })
+
+  it('records an explicit reset even when the conversation had no route', async () => {
+    const { store, patches } = createStore()
+    const { ports } = createPorts()
+    expect(store.isReset('chat')).toBe(false)
+    await runModelCommand('/model reset', SUBJECT, store, ports)
+    expect(store.isReset('chat')).toBe(true)
+    expect(patches).toEqual([{ chatModels: { chat: '' } }])
   })
 })
 

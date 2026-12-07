@@ -1210,6 +1210,110 @@ function workspaceLabel(path: string): string {
   return parts.length <= 2 ? path : parts.slice(-2).join('/')
 }
 
+/** Every string the directory browser says. */
+const LISTING = {
+  title: { zh: '目录', en: 'Directories' },
+  context: { zh: '当前工作区：%s', en: 'Current workspace: %s' },
+  elsewhere: { zh: '正在浏览：%s', en: 'Browsing: %s' },
+  currentIs: { zh: '当前工作区是：%s', en: 'Current workspace: %s' },
+  current: { zh: '当前工作区', en: 'Current workspace' },
+  parent: { zh: '上一级目录', en: 'Parent directory' },
+  switchHere: { zh: '切换到此目录', en: 'Switch to this directory' },
+  unreachable: { zh: '不可切换：受工作区范围限制', en: 'Not switchable: outside the workspace scope' },
+  empty: { zh: '这里没有子目录。', en: 'There are no subdirectories here.' },
+  moreDirectories: { zh: '另有 %s 个目录未列出', en: '%s more directories not shown' },
+  moreFiles: { zh: '另有 %s 个文件未列出', en: '%s more files not shown' },
+  foot: {
+    zh: '点击目录切换本会话的工作区；每个目录的会话上下文各自保留。',
+    en: 'Press a directory to switch this conversation’s workspace; each directory keeps its own context.',
+  },
+  summary: { zh: '目录浏览', en: 'Directory browser' },
+}
+
+/** One directory row the browser renders as a button. */
+export interface DirectoryCardEntry {
+  readonly name: string
+  readonly path: string
+  /**
+   * False when a press would be refused. Such a row is still listed — the
+   * browser's job is to show what is there — but it states itself instead of
+   * offering a switch that cannot land.
+   */
+  readonly switchable?: boolean
+}
+
+/**
+ * The directory browser: the directories inside one workspace, one press each.
+ *
+ * Only switchable directories are pressable. Files are named as context — "is
+ * this the right project?" is answered by what sits beside the folders — but
+ * switching workspace is a directory decision, and a pressable file would
+ * promise a destination that cannot exist. A directory the guards would refuse
+ * is still listed, stating itself rather than offering a dead press.
+ * @param input - the listed directory, its rows, and the payloads they carry.
+ * @returns a schema 2.0 card object.
+ */
+export function directoryCard(input: {
+  /** The canonical directory being listed. */
+  readonly path: string
+  /** The conversation's workspace, so the row that is already current states itself. */
+  readonly current?: string | undefined
+  readonly directories: readonly DirectoryCardEntry[]
+  /** The parent directory, when it is a legal destination; absent at the root. */
+  readonly parent?: string | undefined
+  /** The payload for "switch to the directory being listed", when it is not the current one. */
+  readonly switchHere?: object | undefined
+  readonly files?: readonly string[] | undefined
+  readonly omittedDirectories?: number | undefined
+  readonly omittedFiles?: number | undefined
+  readonly valueFor: (path: string) => object
+}): object {
+  const here = input.current !== undefined && input.current === input.path
+  const rowFor = (entry: DirectoryCardEntry): object =>
+    entry.path === input.current
+      ? settledRow(entry.name, undefined, LISTING.current)
+      : entry.switchable === false
+        ? settledRow(entry.name, undefined, LISTING.unreachable)
+        : optionRow({ label: entry.name }, input.valueFor(entry.path))
+  // File names are context, not controls, and one 255-character name must not
+  // crowd every other name out of the card's text element.
+  const files = (input.files ?? []).map(name => name.length > 48 ? `${name.slice(0, 47)}…` : name)
+  const filesLine = files.length === 0
+    ? undefined
+    : {
+        zh: `文件：${files.join('、')}`,
+        en: `Files: ${files.join(', ')}`,
+      }
+  return card('info', LISTING.summary, [
+    ...heading(
+      'info',
+      LISTING.title,
+      here ? fill(LISTING.context, workspaceLabel(input.path)) : fill(LISTING.elsewhere, workspaceLabel(input.path)),
+    ),
+    line(input.path, SIZE.label, '6px 20px 0px 20px', 'grey'),
+    ...input.current === undefined || here
+      ? []
+      : [line(fill(LISTING.currentIs, workspaceLabel(input.current)), SIZE.label, '2px 20px 0px 20px', 'grey')],
+    ...input.parent === undefined
+      ? []
+      : [optionRow({ label: '..', description: LISTING.parent }, input.valueFor(input.parent))],
+    ...input.switchHere === undefined
+      ? []
+      : [optionRow({ label: LISTING.switchHere }, input.switchHere)],
+    ...input.directories.length === 0
+      ? [line(LISTING.empty, SIZE.body, '14px 20px 0px 20px', 'grey')]
+      : input.directories.map(rowFor),
+    ...(input.omittedDirectories ?? 0) > 0
+      ? [line(fill(LISTING.moreDirectories, String(input.omittedDirectories)), SIZE.label, '10px 20px 0px 20px', 'grey')]
+      : [],
+    ...filesLine === undefined ? [] : [line(filesLine, SIZE.label, '12px 20px 0px 20px', 'grey')],
+    ...(input.omittedFiles ?? 0) > 0
+      ? [line(fill(LISTING.moreFiles, String(input.omittedFiles)), SIZE.label, '4px 20px 0px 20px', 'grey')]
+      : [],
+    ...footer(LISTING.foot),
+  ])
+}
+
 /** Every toast this channel raises, in the languages it raises them. */
 export const TOAST = {
   allowed: { zh: '已允许执行一次', en: 'Allowed once' },
@@ -1239,6 +1343,12 @@ export const TOAST = {
   presetQueued: {
     zh: '已记下，当前这轮任务结束后生效',
     en: 'Noted — it applies once the running turn finishes',
+  },
+  directorySwitched: { zh: '已切换工作区', en: 'Workspace switched' },
+  directoryCurrent: { zh: '已经在这个目录', en: 'Already in this directory' },
+  directoryGone: {
+    zh: '这个目录不存在或不能作为工作区',
+    en: 'That directory is gone or cannot be a workspace',
   },
 } as const
 
