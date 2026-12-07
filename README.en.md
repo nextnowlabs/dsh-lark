@@ -90,7 +90,8 @@ The work shows up in Feishu as it happens, and anything needing you arrives as a
 | `/cd <name or path>` | Switch this conversation's workspace |
 | `/get <path>` | Send a workspace file to the chat |
 | `/model` | Open the model picker; a model with thinking intensities opens its effort pane next |
-| `/model use <provider/model>` | Switch without opening a card |
+| `/model use <provider/model> [intensity]` | Switch without opening a card; name an intensity (`high`, …) or omit it (a new model uses its default, the same model keeps its current level) |
+| `/model effort [intensity]` | Show or switch the current model's thinking intensity; `default` returns to the model default |
 | `/model reset` | Back to the deployment default |
 | `/agent` | Open the agent-preset picker |
 | `/agent <preset id>` | Switch preset; your next message starts a new session |

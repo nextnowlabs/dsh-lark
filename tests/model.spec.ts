@@ -4,11 +4,12 @@ import {
   formatRoute,
   MODEL_ACTION,
   parseRoute,
+  resolveEffortInput,
   resolveRouteInput,
   runModelCommand,
   serializeRoute,
 } from '../src/model.ts'
-import type { CatalogEntry } from '../src/model.ts'
+import type { CatalogEntry, ModelReasoning } from '../src/model.ts'
 import { readMeters, renderStatusCard, STATUS_ACTION } from '../src/status.ts'
 import { cardControls, cardTexts } from './harness.ts'
 
@@ -35,7 +36,10 @@ function createStore(options: { entries?: Record<string, string>; persisted?: bo
 }
 
 /** Ports over the fixed catalog, counting releases. */
-function createPorts(entries: readonly CatalogEntry[] = catalog) {
+function createPorts(
+  entries: readonly CatalogEntry[] = catalog,
+  reasoning: Record<string, ModelReasoning> = {},
+) {
   const state = { releases: 0 }
   return {
     state,
@@ -43,6 +47,9 @@ function createPorts(entries: readonly CatalogEntry[] = catalog) {
       catalog: async () => entries,
       deploymentRoute: () => 'deepseek/deepseek-chat',
       release: async () => { state.releases += 1 },
+      reasoningFor: async (route: { provider: string; model: string }) =>
+        reasoning[`${route.provider}/${route.model}`],
+      deploymentSelection: () => ({ provider: 'deepseek', model: 'deepseek-chat' }),
     },
   }
 }
@@ -81,6 +88,19 @@ describe('routes', () => {
   it('flags a full form the catalog does not advertise, without rejecting it', () => {
     expect(resolveRouteInput('deepseek/brand-new-model', catalog))
       .toEqual({ route: { provider: 'deepseek', model: 'brand-new-model' }, listed: false })
+  })
+
+  it('resolves a typed intensity by id or display name, with an explicit default', () => {
+    const reasoning: ModelReasoning = {
+      efforts: [{ id: 'low', name: '低' }, { id: 'high', name: '高' }],
+      defaultEffort: 'high',
+    }
+    expect(resolveEffortInput('high', reasoning)).toEqual({ effort: 'high' })
+    expect(resolveEffortInput('高', reasoning)).toEqual({ effort: 'high' })
+    expect(resolveEffortInput('default', reasoning)).toEqual({ effort: undefined })
+    expect(resolveEffortInput('missing', reasoning)).toMatchObject({
+      reason: expect.stringContaining('可用：低（low）、高（high）'),
+    })
   })
 })
 
@@ -198,6 +218,112 @@ describe('runModelCommand', () => {
     expect(reply).toContain('上下文保留')
     expect(state.releases).toBe(1)
     expect(patches).toEqual([{ chatModels: { chat: 'deepseek/deepseek-reasoner' } }])
+  })
+
+  it('accepts a thinking intensity after the route, and names the levels when omitted', async () => {
+    const reasoning: Record<string, ModelReasoning> = {
+      'deepseek/deepseek-reasoner': {
+        efforts: [{ id: 'low', name: '低' }, { id: 'high', name: '高' }],
+        defaultEffort: 'high',
+      },
+    }
+    const first = createStore()
+    const firstPorts = createPorts(catalog, reasoning)
+    const reply = markdownOf(await runModelCommand(
+      '/model use deepseek/deepseek-reasoner 高',
+      SUBJECT,
+      first.store,
+      firstPorts.ports,
+    ))
+    expect(reply).toContain('思考强度：高（high）')
+    expect(firstPorts.state.releases).toBe(1)
+    expect(first.patches).toEqual([{ chatModels: {
+      chat: serializeRoute({
+        provider: 'deepseek',
+        model: 'deepseek-reasoner',
+        reasoningEffort: 'high',
+      }),
+    } }])
+
+    const second = createStore()
+    const hint = markdownOf(await runModelCommand(
+      '/model use deepseek/deepseek-reasoner',
+      SUBJECT,
+      second.store,
+      createPorts(catalog, reasoning).ports,
+    ))
+    expect(hint).toContain('模型默认（高）')
+    expect(hint).toContain('可用：低（low）、高（high）')
+    expect(hint).toContain('/model use deepseek/deepseek-reasoner <强度>')
+  })
+
+  it('changes only the thinking intensity of the current model', async () => {
+    const { store, patches } = createStore({ entries: { chat: serializeRoute({
+      provider: 'deepseek',
+      model: 'deepseek-reasoner',
+      reasoningEffort: 'low',
+    }) } })
+    const reasoning: Record<string, ModelReasoning> = {
+      'deepseek/deepseek-reasoner': {
+        efforts: [{ id: 'low', name: '低' }, { id: 'high', name: '高' }],
+        defaultEffort: 'high',
+      },
+    }
+    const { ports, state } = createPorts(catalog, reasoning)
+    const listed = markdownOf(await runModelCommand('/model effort', SUBJECT, store, ports))
+    expect(listed).toContain('当前思考强度：低（low）')
+    expect(listed).toContain('可用：低（low）、高（high）')
+
+    const switched = markdownOf(await runModelCommand('/model effort high', SUBJECT, store, ports))
+    expect(switched).toContain('思考强度：高（high）')
+    expect(state.releases).toBe(1)
+    expect(patches).toEqual([{ chatModels: { chat: serializeRoute({
+      provider: 'deepseek',
+      model: 'deepseek-reasoner',
+      reasoningEffort: 'high',
+    }) } }])
+
+    await runModelCommand('/model effort default', SUBJECT, store, ports)
+    expect(store.routeFor('chat')).toEqual({ provider: 'deepseek', model: 'deepseek-reasoner' })
+  })
+
+  it('keeps the current intensity when the same model is selected again', async () => {
+    const route = {
+      provider: 'deepseek',
+      model: 'deepseek-reasoner',
+      reasoningEffort: 'high',
+    }
+    const { store, patches } = createStore({ entries: { chat: serializeRoute(route) } })
+    const { ports, state } = createPorts(catalog, {
+      'deepseek/deepseek-reasoner': {
+        efforts: [{ id: 'low', name: '低' }, { id: 'high', name: '高' }],
+      },
+    })
+    const reply = markdownOf(await runModelCommand(
+      '/model use deepseek/deepseek-reasoner',
+      SUBJECT,
+      store,
+      ports,
+    ))
+    expect(reply).toContain('已在使用')
+    expect(state.releases).toBe(0)
+    expect(patches).toEqual([])
+    expect(store.routeFor('chat')).toEqual(route)
+  })
+
+  it('applies an intensity to the deployment default before a route was chosen', async () => {
+    const { store, patches } = createStore()
+    const { ports } = createPorts(catalog, {
+      'deepseek/deepseek-chat': {
+        efforts: [{ id: 'low', name: '低' }, { id: 'high', name: '高' }],
+      },
+    })
+    await runModelCommand('/model effort high', SUBJECT, store, ports)
+    expect(patches).toEqual([{ chatModels: { chat: serializeRoute({
+      provider: 'deepseek',
+      model: 'deepseek-chat',
+      reasoningEffort: 'high',
+    }) } }])
   })
 
   it('does not release when nothing changed or the input failed to resolve', async () => {

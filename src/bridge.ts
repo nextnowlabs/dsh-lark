@@ -1551,7 +1551,7 @@ export function installBridge(
       { name: WS_COMMAND, description: '查看可用工作区' },
       { name: LS_COMMAND, description: '浏览并切换工作区目录' },
       { name: GET_COMMAND, description: '把工作区里的文件发到聊天' },
-      { name: MODEL_COMMAND, description: '查看或切换本会话模型' },
+      { name: MODEL_COMMAND, description: '查看或切换本会话模型与思考强度' },
       { name: AGENT_COMMAND, description: '查看或切换本会话的 Agent 预设（切换会开新会话）' },
       { name: STATUS_COMMAND, description: '查看本会话状态' },
       { name: NEW_COMMAND, description: '开一个新会话，清空上下文' },
@@ -2026,6 +2026,22 @@ export function installBridge(
             catalog: modelCatalog,
             deploymentRoute,
             reasoningFor: modelReasoning,
+            deploymentSelection: () => {
+              try {
+                const selection = modelSelection()
+                return selection.provider === undefined || selection.model === undefined
+                  ? undefined
+                  : {
+                      provider: selection.provider,
+                      model: selection.model,
+                      ...selection.reasoningEffort === undefined
+                        ? {}
+                        : { reasoningEffort: selection.reasoningEffort },
+                    }
+              } catch {
+                return undefined
+              }
+            },
             release,
           })
         } else if (channelCommand === AGENT_COMMAND) {

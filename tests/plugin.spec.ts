@@ -3042,6 +3042,46 @@ describe('dsh-lark', () => {
       await harness.dispose()
     })
 
+    it('accepts a thinking intensity on the typed /model use line', async () => {
+      const store = createFakeStorage()
+      const harness = await mountChannel({}, {
+        storage: store.storage,
+        llm: {
+          listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
+          listModels: async () => [
+            { provider: 'deepseek', id: 'deepseek-reasoner', name: 'DeepSeek Reasoner' },
+          ],
+          resolveModelInfo: async (provider: string, model: string) => ({
+            provider,
+            id: model,
+            name: model,
+            reasoning: {
+              efforts: [{ id: 'low', name: '低' }, { id: 'high', name: '高' }],
+              defaultEffort: 'high',
+            },
+          }),
+        },
+      })
+      await vi.waitFor(() => { expect(harness.fake.state.subscriptions).toBe(INBOUND_SUBSCRIPTIONS) })
+      await harness.fake.emitMessage(fakeMessage({ content: '/model use deepseek/deepseek-reasoner 高' }))
+      await vi.waitFor(() => { expect(sentText(harness)).toContain('思考强度：高（high）') })
+      expect(store.table('chat_models')).toEqual({
+        oc_chat_1: serializeRoute({
+          provider: 'deepseek',
+          model: 'deepseek-reasoner',
+          reasoningEffort: 'high',
+        }),
+      })
+      await harness.fake.emitMessage(fakeMessage({ content: 'think' }))
+      await vi.waitFor(() => { expect(harness.agents.created).toHaveLength(1) })
+      expect(harness.agents.created[0]!.agentOptions).toEqual({
+        provider: 'deepseek',
+        model: 'deepseek-reasoner',
+        reasoningEffort: 'high',
+      })
+      await harness.dispose()
+    })
+
     it('refuses a pick forwarded into another chat', async () => {
       const harness = await withCatalog()
       await harness.fake.emitMessage(fakeMessage({ content: '/model' }))

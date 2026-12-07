@@ -78,7 +78,7 @@ export function helpText(commands: HostCommands | undefined, agent: HostAgent): 
     `\`/${WS_COMMAND}\` — 查看可用工作区`,
     `\`/${LS_COMMAND} [目录]\` — 列出目录内容，点目录即切换工作区`,
     `\`/${GET_COMMAND} <路径>\` — 把工作区里的文件发到聊天`,
-    `\`/${MODEL_COMMAND}\` — 查看或切换本会话模型`,
+    `\`/${MODEL_COMMAND} [use <路由> [强度] | effort [强度] | reset]\` — 查看或切换本会话模型与思考强度`,
     `\`/${AGENT_COMMAND}\` — 查看或切换本会话的 Agent 预设（切换会开新会话）`,
     `\`/${STATUS_COMMAND}\` — 查看本会话状态`,
     `\`/${NEW_COMMAND}\` — 开一个新会话，清空上下文`,

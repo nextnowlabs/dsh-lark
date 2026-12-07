@@ -320,6 +320,41 @@ export interface ModelCommandPorts {
   readonly release: () => Promise<void>
   /** One exact route's thinking intensities, when its adapter names any. */
   readonly reasoningFor?: ((route: ModelRoute) => Promise<ModelReasoning | undefined>) | undefined
+  /** The deployment default route, for `/model effort` before a chat chose one. */
+  readonly deploymentSelection?: (() => ModelRoute | undefined) | undefined
+}
+
+/** What one typed thinking-intensity argument resolved to. */
+export type EffortResolution =
+  | { readonly effort: string | undefined }
+  | { readonly reason: string }
+
+/**
+ * Resolve a typed intensity against what one model advertises.
+ *
+ * `default` is an instruction rather than a level: it records no explicit
+ * effort, so a later adapter-default change is followed. An id and a display
+ * name are both accepted, because a phone user should not have to know which
+ * one the adapter calls "high".
+ * @param input - the argument exactly as typed.
+ * @param reasoning - the route's advertised levels, when known.
+ * @returns the canonical effort id (or undefined for the model default), or a refusal.
+ */
+export function resolveEffortInput(
+  input: string,
+  reasoning: ModelReasoning | undefined,
+): EffortResolution {
+  const trimmed = input.trim()
+  if (/^(default|auto|provider-default|-)$/iu.test(trimmed)) return { effort: undefined }
+  if (reasoning === undefined) return { effort: trimmed }
+  const byId = reasoning.efforts.find(effort => effort.id.toLowerCase() === trimmed.toLowerCase())
+  if (byId !== undefined) return { effort: byId.id }
+  const byName = reasoning.efforts.find(effort => effort.name.toLowerCase() === trimmed.toLowerCase())
+  if (byName !== undefined) return { effort: byName.id }
+  const available = reasoning.efforts.length === 0
+    ? '该模型没有声明任何思考强度'
+    : `可用：${reasoning.efforts.map(effort => `${effort.name}（${effort.id}）`).join('、')}`
+  return { reason: `没有找到思考强度 \`${trimmed}\`。${available}。` }
 }
 
 /**
@@ -416,21 +451,91 @@ export async function runModelCommand(
   }
 
   if (verb === 'use') {
-    const target = rest.join(' ').trim()
-    if (target === '') return { markdown: `用法：\`/${MODEL_COMMAND} use <provider/model 或模型名>\`` }
+    const target = rest[0] ?? ''
+    const effortInput = rest.slice(1).join(' ').trim()
+    if (target === '') {
+      return { markdown: `用法：\`/${MODEL_COMMAND} use <provider/model 或模型名> [思考强度]\`` }
+    }
     const resolved = resolveRouteInput(target, await ports.catalog())
     if ('reason' in resolved) return { markdown: `⚠️ ${resolved.reason}` }
-    const result = await store.set(key, resolved.route)
-    if (!result.changed) return { markdown: `🤖 本会话已在使用 \`${formatRoute(resolved.route)}\`。` }
+    const reasoning = await ports.reasoningFor?.(resolved.route)
+    let effort: string | undefined
+    if (effortInput !== '') {
+      const parsed = resolveEffortInput(effortInput, reasoning)
+      if ('reason' in parsed) return { markdown: `⚠️ ${parsed.reason}` }
+      effort = parsed.effort
+    } else {
+      // Re-selecting the route already in force keeps its intensity: `/model
+      // use same/model` is a model choice, not a request to forget a level.
+      // `/model effort default` is the explicit way to go back to the model
+      // default.
+      const existing = store.routeFor(key)
+      if (existing?.provider === resolved.route.provider && existing.model === resolved.route.model) {
+        effort = existing.reasoningEffort
+      }
+    }
+    const route: ModelRoute = effort === undefined
+      ? resolved.route
+      : { ...resolved.route, reasoningEffort: effort }
+    const result = await store.set(key, route)
+    if (!result.changed) return { markdown: `🤖 本会话已在使用 \`${formatRoute(route)}\`。` }
     await ports.release()
     const advisory = resolved.listed ? '' : '\n（目录未列出该路由；宿主目录是建议性的，仍按你给的设置。）'
     const durability = result.durable ? '' : '\n（本部署没有可用的持久化存储，这次切换在重启后会丢失。）'
+    const effortLine = reasoning !== undefined && reasoning.efforts.length > 0
+      ? effort === undefined
+        ? `\n思考强度：模型默认${reasoning.defaultEffort === undefined ? '' : `（${effortName(reasoning, reasoning.defaultEffort)}）`}`
+          + `；可用：${reasoning.efforts.map(level => `${level.name}（${level.id}）`).join('、')}`
+          + `。用 \`/${MODEL_COMMAND} use ${formatRoute(resolved.route)} <强度>\` 指定。`
+        : `\n思考强度：${effortName(reasoning, effort)}（${effort}）`
+      : ''
     return {
-      markdown: `🤖 已切换到 \`${formatRoute(resolved.route)}\`\n下一条消息起生效，上下文保留。${advisory}${durability}`,
+      markdown: `🤖 已切换到 \`${formatRoute(route)}\`\n下一条消息起生效，上下文保留。${effortLine}${advisory}${durability}`,
+    }
+  }
+
+  if (verb === 'effort') {
+    const current = currentRoute ?? ports.deploymentSelection?.()
+    if (current === undefined) {
+      return {
+        markdown: `请先用 \`/${MODEL_COMMAND} use <provider/model>\` 选一个模型，再指定思考强度。`,
+      }
+    }
+    const reasoning = await ports.reasoningFor?.(current)
+    if (reasoning === undefined || reasoning.efforts.length === 0) {
+      return { markdown: `🤖 模型 \`${formatRoute(current)}\` 没有可选的思考强度。` }
+    }
+    const currentLabel = current.reasoningEffort === undefined
+      ? `模型默认${reasoning.defaultEffort === undefined ? '（由模型决定）' : `（${effortName(reasoning, reasoning.defaultEffort)}）`}`
+      : `${effortName(reasoning, current.reasoningEffort)}（${current.reasoningEffort}）`
+    const input = rest.join(' ').trim()
+    if (input === '') {
+      return {
+        markdown: `🎚 当前思考强度：${currentLabel}\n`
+          + `可用：${reasoning.efforts.map(level => `${level.name}（${level.id}）`).join('、')}\n`
+          + `用 \`/${MODEL_COMMAND} effort <名称或 id>\` 切换；\`default\` 恢复模型默认。`,
+      }
+    }
+    const parsed = resolveEffortInput(input, reasoning)
+    if ('reason' in parsed) return { markdown: `⚠️ ${parsed.reason}` }
+    const route: ModelRoute = parsed.effort === undefined
+      ? { provider: current.provider, model: current.model }
+      : { provider: current.provider, model: current.model, reasoningEffort: parsed.effort }
+    const result = await store.set(key, route)
+    if (!result.changed) return { markdown: `🤖 本会话已在使用 \`${formatRoute(route)}\`。` }
+    await ports.release()
+    const durability = result.durable ? '' : '\n（本部署没有可用的持久化存储，这次切换在重启后会丢失。）'
+    const label = parsed.effort === undefined
+      ? `模型默认${reasoning.defaultEffort === undefined ? '' : `（${effortName(reasoning, reasoning.defaultEffort)}）`}`
+      : `${effortName(reasoning, parsed.effort)}（${parsed.effort}）`
+    return {
+      markdown: `🎚 已切换 \`${formatRoute(route)}\`\n思考强度：${label}\n`
+        + `下一条消息起生效，上下文保留。${durability}`,
     }
   }
 
   return {
-    markdown: `用法：\`/${MODEL_COMMAND}\`、\`/${MODEL_COMMAND} use <provider/model>\`、\`/${MODEL_COMMAND} reset\``,
+    markdown: `用法：\`/${MODEL_COMMAND}\`、\`/${MODEL_COMMAND} use <provider/model> [思考强度]\`、`
+      + `\`/${MODEL_COMMAND} effort [思考强度]\`、\`/${MODEL_COMMAND} reset\``,
   }
 }
