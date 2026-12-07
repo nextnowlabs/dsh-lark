@@ -792,7 +792,20 @@ const MODEL = {
     zh: '点选即可切换，上下文保留，下一条消息起生效；也可以直接发 /model use <provider/model>。',
     en: 'Pick one to switch — context is kept, effective from your next message. Or send /model use <provider/model>.',
   },
+  effortTitle: { zh: '思考强度', en: 'Thinking intensity' },
+  effortContext: { zh: '模型 %s', en: 'Model %s' },
+  effortRow: { zh: '思考强度', en: 'Thinking intensity' },
+  effortCurrentIs: { zh: '当前：%s', en: 'Current: %s' },
+  effortDefault: { zh: '默认', en: 'Default' },
+  effortProviderDefault: { zh: '由模型决定', en: 'Provider default' },
+  effortDefaultIs: { zh: '模型默认：%s', en: 'Model default: %s' },
+  effortBack: { zh: '返回模型列表', en: 'Back to models' },
+  effortFoot: {
+    zh: '思考强度从下一条消息起生效，上下文保留；不同模型支持的可选项不同。',
+    en: 'The effort applies from your next message and keeps the context; supported levels differ by model.',
+  },
   summary: { zh: '模型：%s', en: 'Model: %s' },
+  effortSummary: { zh: '思考强度', en: 'Thinking intensity' },
 }
 const STATUS = {
   title: { zh: '本会话状态', en: 'This conversation' },
@@ -836,6 +849,62 @@ const STATUS = {
  * @param input - the current route and the routes worth offering.
  * @returns a schema 2.0 card object.
  */
+/** One selectable thinking intensity on the model's effort card. */
+export interface EffortCardRow {
+  readonly id: string
+  readonly name: string
+  readonly description?: string | undefined
+}
+
+/**
+ * The thinking-intensity picker for one model route.
+ *
+ * It is a second pane rather than a section of the model list: a model's levels
+ * are adapter-owned and only known once that exact route is resolved, so the
+ * card can be built only after a model has been chosen. The default row stays
+ * selectable even when the adapter names a default: choosing it means "do not
+ * pin an effort", which is what a later adapter default change should follow.
+ * @param input - the chosen route, its levels, and each row's payload.
+ * @returns a schema 2.0 card object.
+ */
+export function modelEffortCard(input: {
+  /** Display form of the provider/model whose levels are shown. */
+  readonly route: string
+  /** The conversation's explicit effort, absent for the model default. */
+  readonly current?: string | undefined
+  /** Whether the listed model IS the conversation's current route. */
+  readonly currentModel?: boolean | undefined
+  /** The adapter-configured default level, when it names one. */
+  readonly defaultEffort?: string | undefined
+  readonly efforts: readonly EffortCardRow[]
+  /** Payload for one level; `''` is the default row. */
+  readonly valueFor: (effort: string) => object
+  /** Payload that returns to the model list. */
+  readonly back: object
+}): object {
+  const defaultName = input.defaultEffort === undefined
+    ? undefined
+    : input.efforts.find(effort => effort.id === input.defaultEffort)?.name ?? input.defaultEffort
+  const defaultDetail = defaultName === undefined
+    ? MODEL.effortProviderDefault
+    : fill(MODEL.effortDefaultIs, defaultName)
+  // On a model the conversation has not chosen yet, "default" is the way to
+  // switch to it with the model's own intensity; only the current model has a
+  // default state worth stating instead of offering.
+  const defaultCurrent = input.currentModel === true && input.current === undefined
+  return card('info', MODEL.effortSummary, [
+    ...heading('info', MODEL.effortTitle, fill(MODEL.effortContext, input.route)),
+    ...defaultCurrent
+      ? [settledRow(MODEL.effortDefault, defaultDetail, MODEL.inUse)]
+      : [optionRow({ label: MODEL.effortDefault, description: defaultDetail }, input.valueFor(''))],
+    ...input.efforts.map(effort => effort.id === input.current
+      ? settledRow(effort.name, effort.description, MODEL.inUse)
+      : optionRow({ label: effort.name, description: effort.description }, input.valueFor(effort.id))),
+    ...[actions([{ label: MODEL.effortBack, value: input.back }], true)],
+    ...footer(MODEL.effortFoot),
+  ])
+}
+
 export function modelCard(input: {
   readonly current: string
   readonly isDefault: boolean
@@ -846,8 +915,21 @@ export function modelCard(input: {
     readonly value: object
   }[]
   readonly hidden: number
+  /** A row that opens the thinking-intensity pane for the current model. */
+  readonly effort?: {
+    readonly current?: string | undefined
+    readonly defaultEffort?: string | undefined
+    readonly value: object
+  } | undefined
   readonly reset?: object | undefined
 }): object {
+  const effortDetail = input.effort === undefined
+    ? undefined
+    : input.effort.current !== undefined
+      ? fill(MODEL.effortCurrentIs, input.effort.current)
+      : input.effort.defaultEffort === undefined
+        ? MODEL.effortProviderDefault
+        : fill(MODEL.effortDefaultIs, input.effort.defaultEffort)
   return card('info', fill(MODEL.summary, input.current), [
     ...heading(
       'info',
@@ -862,6 +944,9 @@ export function modelCard(input: {
     ...input.entries.map(entry => entry.current
       ? settledRow(entry.label, entry.detail, MODEL.inUse)
       : optionRow({ label: entry.label, description: entry.detail }, entry.value)),
+    ...input.effort === undefined || effortDetail === undefined
+      ? []
+      : [optionRow({ label: MODEL.effortRow, description: effortDetail }, input.effort.value)],
     ...input.hidden === 0 ? [] : [line(fill(MODEL.more, String(input.hidden)), SIZE.label, '10px 20px 0px 20px', 'grey')],
     ...input.reset === undefined ? [] : [actions([{ label: MODEL.reset, value: input.reset }], true)],
     ...footer(MODEL.foot),
@@ -1344,6 +1429,10 @@ export const TOAST = {
     zh: '已记下，当前这轮任务结束后生效',
     en: 'Noted — it applies once the running turn finishes',
   },
+  modelPicker: { zh: '选择模型', en: 'Choose a model' },
+  modelEffort: { zh: '选择思考强度', en: 'Choose a thinking intensity' },
+  modelEffortSwitched: { zh: '已切换模型与思考强度', en: 'Model and thinking intensity switched' },
+  modelEffortGone: { zh: '这个思考强度已不可选', en: 'That thinking intensity is no longer available' },
   directorySwitched: { zh: '已切换工作区', en: 'Workspace switched' },
   directoryCurrent: { zh: '已经在这个目录', en: 'Already in this directory' },
   directoryGone: {

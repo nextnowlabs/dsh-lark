@@ -8,7 +8,7 @@ import type { CardActionEvent, NormalizedMessage, SendOptions } from '@larksuite
 import * as plugin from '../src/index.ts'
 import { GET_COMMAND, SEND_FILE_TOOL } from '../src/outbound-file.ts'
 import { QUESTION_TIMEOUT_MS } from '../src/questions.ts'
-import { parseRoute } from '../src/model.ts'
+import { parseRoute, serializeRoute } from '../src/model.ts'
 import type { HostApprovalOutcome, HostApprovalRequest } from '../src/host.ts'
 import type { RegisterAppPort, RegisterAppRequest } from '../src/onboarding.ts'
 import { stripToolCallMarkup } from '../src/outbound.ts'
@@ -2906,6 +2906,139 @@ describe('dsh-lark', () => {
       await vi.waitFor(() => { expect(harness.agents.created).toHaveLength(1) })
       expect(harness.agents.created[0]!.agentOptions)
         .toEqual({ provider: 'deepseek', model: 'deepseek-reasoner' })
+      await harness.dispose()
+    })
+
+    it('asks for a thinking intensity before switching a reasoning model', async () => {
+      const store = createFakeStorage()
+      const harness = await mountChannel({}, {
+        storage: store.storage,
+        llm: {
+          listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
+          listModels: async () => [
+            { provider: 'deepseek', id: 'deepseek-chat', name: 'DeepSeek Chat' },
+            { provider: 'deepseek', id: 'deepseek-reasoner', name: 'DeepSeek Reasoner' },
+          ],
+          resolveModelInfo: async (provider: string, model: string) => ({
+            provider,
+            id: model,
+            name: model,
+            ...model === 'deepseek-reasoner'
+              ? {
+                  reasoning: {
+                    efforts: [
+                      { id: 'low', name: '低' },
+                      { id: 'high', name: '高' },
+                    ],
+                    defaultEffort: 'high',
+                  },
+                }
+              : {},
+          }),
+        },
+      })
+      await vi.waitFor(() => { expect(harness.fake.state.subscriptions).toBe(INBOUND_SUBSCRIPTIONS) })
+      await harness.fake.emitMessage(fakeMessage({ content: '/model' }))
+      await vi.waitFor(() => { expect(sentText(harness)).toContain('deepseek/deepseek-reasoner') })
+      const reasoner = cardControls(pickerCard(harness))
+        .find((control) => (control.value as { route?: string }).route === 'deepseek/deepseek-reasoner')!
+
+      const first = await harness.fake.emitCardAction(clickAction(reasoner.value))
+      const effortCard = (first as { card: { data: object } }).card.data
+      expect(cardTexts(effortCard).map(text => text.content)).toContain('思考强度')
+      expect(cardTexts(effortCard).map(text => text.content)).toContain('默认')
+      const effortControls = cardControls(effortCard)
+      expect(effortControls.map(control => control.label)).toEqual(
+        expect.arrayContaining(['默认', '低', '高', '返回模型列表']),
+      )
+      // The model is not recorded until an intensity is chosen.
+      expect(store.table('chat_models')).toEqual({})
+
+      const high = effortControls.find(control => control.label === '高')!
+      const second = await harness.fake.emitCardAction(clickAction(high.value))
+      expect(second?.toast).toMatchObject({ content: '已切换模型与思考强度' })
+      expect(store.table('chat_models')).toEqual({
+        oc_chat_1: serializeRoute({
+          provider: 'deepseek',
+          model: 'deepseek-reasoner',
+          reasoningEffort: 'high',
+        }),
+      })
+
+      await harness.fake.emitMessage(fakeMessage({ content: 'think hard' }))
+      await vi.waitFor(() => { expect(harness.agents.created).toHaveLength(1) })
+      expect(harness.agents.created[0]!.agentOptions).toEqual({
+        provider: 'deepseek',
+        model: 'deepseek-reasoner',
+        reasoningEffort: 'high',
+      })
+      expect(harness.agents.created[0]!.agent.model.select).toHaveBeenCalledWith({
+        provider: 'deepseek',
+        model: 'deepseek-reasoner',
+        reasoningEffort: 'high',
+      })
+
+      // The picker exposes the chosen model's effort again, so it can be
+      // adjusted without switching models first.
+      await harness.fake.emitMessage(fakeMessage({ content: '/model' }))
+      await vi.waitFor(() => {
+        expect(cardControls(pickerCard(harness)).some(control => control.label === '思考强度')).toBe(true)
+      })
+      const currentEffortRow = cardControls(pickerCard(harness))
+        .find(control => control.label === '思考强度')!
+      const reopened = await harness.fake.emitCardAction(clickAction(currentEffortRow.value))
+      const reopenedCard = (reopened as unknown as { card: { data: object } }).card.data
+      expect(cardControls(reopenedCard).map(control => control.label)).toEqual(
+        expect.arrayContaining(['默认', '低']),
+      )
+      const low = cardControls(reopenedCard).find(control => control.label === '低')!
+      await harness.fake.emitCardAction(clickAction(low.value))
+      await vi.waitFor(() => {
+        expect(store.table('chat_models')).toEqual({
+          oc_chat_1: serializeRoute({
+            provider: 'deepseek',
+            model: 'deepseek-reasoner',
+            reasoningEffort: 'low',
+          }),
+        })
+      })
+      await harness.dispose()
+    })
+
+    it('can go back from the thinking-intensity pane without changing the route', async () => {
+      const store = createFakeStorage()
+      const harness = await mountChannel({}, {
+        storage: store.storage,
+        llm: {
+          listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
+          listModels: async () => [
+            { provider: 'deepseek', id: 'deepseek-reasoner', name: 'DeepSeek Reasoner' },
+          ],
+          resolveModelInfo: async (provider: string, model: string) => ({
+            provider,
+            id: model,
+            name: model,
+            reasoning: {
+              efforts: [{ id: 'low', name: '低' }, { id: 'high', name: '高' }],
+              defaultEffort: 'high',
+            },
+          }),
+        },
+      })
+      await vi.waitFor(() => { expect(harness.fake.state.subscriptions).toBe(INBOUND_SUBSCRIPTIONS) })
+      await harness.fake.emitMessage(fakeMessage({ content: '/model' }))
+      await vi.waitFor(() => { expect(sentText(harness)).toContain('deepseek/deepseek-reasoner') })
+      const pick = cardControls(pickerCard(harness))[0]!
+      const first = await harness.fake.emitCardAction(clickAction(pick.value))
+      const effortCard = (first as unknown as { card: { data: object } }).card.data
+      const back = cardControls(effortCard).find(control => control.label === '返回模型列表')!
+
+      const response = await harness.fake.emitCardAction(clickAction(back.value))
+      expect(response?.toast).toMatchObject({ content: '选择模型' })
+      expect(store.table('chat_models')).toEqual({})
+      expect(cardControls((response as { card: { data: object } }).card.data)
+        .some(control => (control.value as { route?: string }).route === 'deepseek/deepseek-reasoner'))
+        .toBe(true)
       await harness.dispose()
     })
 

@@ -412,8 +412,12 @@ export interface CreatedAgent {
     runMaintenance: <T>(task: (signal: AbortSignal) => Promise<T>) => Promise<T>
     /** The host's durable model selection, recorded by composition setup. */
     model: {
-      current: () => { provider: string; model: string } | undefined
-      select: ReturnType<typeof vi.fn<(selection: { provider: string; model: string }) => void>>
+      current: () => { provider: string; model: string; reasoningEffort?: string } | undefined
+      select: ReturnType<typeof vi.fn<(selection: {
+        provider: string
+        model: string
+        reasoningEffort?: string
+      }) => void>>
     }
     /** Test hook: hold the agent as if a turn were driving it. */
     drive: (driving: boolean) => void
@@ -550,7 +554,11 @@ export function createFakeSessionQuery(
 export function createFakeAgents(options: {
   readonly canRegister?: boolean
   /** The durable model selection a resumed session already carries. */
-  readonly recordedModel?: (sessionId: string) => { provider: string; model: string } | undefined
+  readonly recordedModel?: (sessionId: string) => {
+    provider: string
+    model: string
+    reasoningEffort?: string
+  } | undefined
 } = {}) {
   const created: CreatedAgent[] = []
   /** Session ids a test declared stored, so `resume` loads them instead of rejecting. */
@@ -580,7 +588,11 @@ export function createFakeAgents(options: {
       cancel: vi.fn<(cause: HostAgentCancelCause) => void>(),
       model: {
         current: () => options.recordedModel?.(sessionId),
-        select: vi.fn<(selection: { provider: string; model: string }) => void>(),
+        select: vi.fn<(selection: {
+          provider: string
+          model: string
+          reasoningEffort?: string
+        }) => void>(),
       },
       whenIdle: async () => {
         while (driving || owner !== undefined) {
@@ -771,7 +783,11 @@ export async function mountChannel(
     /** The `credentials` seam the app secret is stored behind. */
     credentials?: object
     /** The durable model selection a resumed fake session already carries. */
-    recordedModel?: (sessionId: string) => { provider: string; model: string } | undefined
+    recordedModel?: (sessionId: string) => {
+      provider: string
+      model: string
+      reasoningEffort?: string
+    } | undefined
   } = {},
 ) {
   const ctx = new Context()

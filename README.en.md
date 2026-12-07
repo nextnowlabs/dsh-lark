@@ -69,7 +69,7 @@ The work shows up in Feishu as it happens, and anything needing you arrives as a
 | Durable sessions | Survive a restart; the next message continues where you were, and `/new` starts over in place |
 | Continue a session | `/sessions` lists what this conversation may continue in its workspace — its own history, plus sessions opened in the web UI or CLI — and one press switches to it; `/cd` and `/new` return it to the derived session |
 | Workspaces | `/ws` lists known workspaces, `/ls [directory]` browses a directory and one press switches to it, and `/cd` switches directly; returning to one resumes the work you left there |
-| Model switching | `/model` opens a picker; the session and its context carry over, and the default is one press away |
+| Model switching | `/model` opens a picker; a model that exposes thinking intensities asks for one (default/low/high/…), the session and its context carry over, and the default is one press away |
 | Agent preset switching | `/agent` opens a picker for the built-in and custom agent presets; a preset cannot change mid-session, so a switch starts a new session (the old one stays reachable through `/sessions`) |
 | Native run view | Reasoning, tool calls, and results as a thinking process, with the answer sent on its own |
 | Cards that ask | Single or multiple choice, or type an answer; approve a plan or send feedback; allow or refuse a tool call |
@@ -89,7 +89,7 @@ The work shows up in Feishu as it happens, and anything needing you arrives as a
 | `/ls [directory]` | List the current (or named) directory and switch workspace with one press; a relative path resolves against the current workspace |
 | `/cd <name or path>` | Switch this conversation's workspace |
 | `/get <path>` | Send a workspace file to the chat |
-| `/model` | Open the model picker |
+| `/model` | Open the model picker; a model with thinking intensities opens its effort pane next |
 | `/model use <provider/model>` | Switch without opening a card |
 | `/model reset` | Back to the deployment default |
 | `/agent` | Open the agent-preset picker |

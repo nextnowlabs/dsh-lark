@@ -20,6 +20,7 @@ import {
   approvalCard as buildApprovalCard,
   sessionsCard,
   fileApprovalCard as buildFileApprovalCard,
+  modelEffortCard,
   QUESTION_SELECT,
   permissionCard,
   settledApprovalCard as buildSettledApprovalCard,
@@ -94,13 +95,16 @@ import { ChatEpochs, NEW_COMMAND, runNewCommand } from './epoch.ts'
 import {
   ChatModels,
   formatRoute,
+  MODEL_ACTION,
   MODEL_COMMAND,
   modelActionValue,
   modelPickerCard,
   parseRoute,
   runModelCommand,
+  serializeRoute,
 } from './model.ts'
 import type { CatalogEntry, ModelActionValue } from './model.ts'
+import type { ModelReasoning, ModelRoute } from './model.ts'
 import {
   AGENT_COMMAND,
   agentActionValue,
@@ -1060,6 +1064,27 @@ export function installBridge(
     }
   }
 
+  /**
+   * The thinking intensities one exact route exposes, if its adapter names any.
+   *
+   * A failure here is reported and read as "no advertised levels": switching
+   * a model must not become impossible because a metadata lookup failed.
+   * @param route - the exact provider/model row being considered.
+   * @returns the advertised levels, or undefined when the route names none.
+   */
+  const modelReasoning = async (route: ModelRoute): Promise<ModelReasoning | undefined> => {
+    const llm = ctx.get('llm') as HostLlm | undefined
+    if (llm?.resolveModelInfo === undefined) return undefined
+    try {
+      const resolved = await llm.resolveModelInfo(route.provider, route.model)
+      const reasoning = resolved.reasoning
+      return reasoning === undefined || reasoning.efforts.length === 0 ? undefined : reasoning
+    } catch (error) {
+      notify(`lark-channel: reading thinking intensities for ${formatRoute(route)} failed: ${failureDetail(error)}`)
+      return undefined
+    }
+  }
+
   /** Whether each live session is inside a turn right now, for `/status`. */
   const runningBySession = new Map<string, boolean>()
 
@@ -1276,6 +1301,9 @@ export function installBridge(
         // whose route was chosen on the web or in the CLI keeps it, and only a
         // `/model` choice — route or reset — replaces it.
         const desired = explicit ?? (reset ? modelSelection() : undefined)
+        const desiredEffort = desired?.reasoningEffort === undefined || desired.reasoningEffort === ''
+          ? undefined
+          : desired.reasoningEffort
         if (
           agent.model !== undefined && desired !== undefined
           && desired.provider !== undefined && desired.provider !== ''
@@ -1289,13 +1317,19 @@ export function installBridge(
           try {
             const current = agent.model.current?.()
             differs = differs || (current !== undefined
-              && (current.provider !== desired.provider || current.model !== desired.model))
+              && (current.provider !== desired.provider
+                || current.model !== desired.model
+                || current.reasoningEffort !== desiredEffort))
           } catch {
             differs = true
           }
           if (differs) {
             try {
-              agent.model.select({ provider: desired.provider, model: desired.model })
+              agent.model.select({
+                provider: desired.provider,
+                model: desired.model,
+                ...desiredEffort === undefined ? {} : { reasoningEffort: desiredEffort },
+              })
             } catch (error) {
               notify(`lark-channel: applying the model route to ${agent.session.id} failed: ${String(error)}`)
             }
@@ -1991,6 +2025,7 @@ export function installBridge(
           reply = await runModelCommand(msg.content, subject, chatModels, {
             catalog: modelCatalog,
             deploymentRoute,
+            reasoningFor: modelReasoning,
             release,
           })
         } else if (channelCommand === AGENT_COMMAND) {
@@ -3055,23 +3090,120 @@ export function installBridge(
       notify(`lark-channel: rejected a model switch: ${refusal}`)
       return { toast: toast('error', TOAST.notYours) }
     }
+    const subject = {
+      key: pick.key,
+      chatId: pick.chatId,
+      chatType: pick.chatType,
+      ...pick.owner === undefined ? {} : { owner: pick.owner },
+    }
+    const repaint = async (): Promise<object> => {
+      const current = chatModels.routeFor(pick.key)
+      const reasoning = current === undefined ? undefined : await modelReasoning(current)
+      const nameOf = (id: string): string => reasoning?.efforts.find(effort => effort.id === id)?.name ?? id
+      const effort = current === undefined || reasoning === undefined
+        ? undefined
+        : {
+            ...current.reasoningEffort === undefined
+              ? reasoning.defaultEffort === undefined ? {} : { defaultEffort: nameOf(reasoning.defaultEffort) }
+              : { current: nameOf(current.reasoningEffort) },
+            value: marked({
+              kind: MODEL_ACTION,
+              ...subject,
+              route: serializeRoute(current),
+            }),
+          }
+      return modelPickerCard(pick, await modelCatalog(), current, deploymentRoute(), effort)
+    }
+    if (pick.back === true) {
+      return { toast: toast('info', TOAST.modelPicker), card: { type: 'raw', data: await repaint() } }
+    }
     const route = pick.route === undefined ? undefined : parseRoute(pick.route)
     if (pick.route !== undefined && route === undefined) {
       notify(`lark-channel: a model card carried an unreadable route: ${pick.route}`)
       return { toast: toast('error', TOAST.modelUnreadable) }
     }
+    if (route === undefined) {
+      const release = releaseFor(pick.key)
+      const result = await chatModels.reset(pick.key)
+      if (result.changed) await release()
+      return {
+        toast: toast(
+          result.changed ? 'success' : 'info',
+          result.changed ? TOAST.modelReset : TOAST.modelUnchanged,
+        ),
+        card: { type: 'raw', data: await repaint() },
+      }
+    }
+    const reasoning = await modelReasoning(route)
+    if (pick.effort === undefined && reasoning !== undefined) {
+      // A model click with levels is a request for the effort pane, not a
+      // switch: the route is not recorded until an intensity is chosen.
+      const active = chatModels.routeFor(pick.key)
+      const currentModel = active?.provider === route.provider && active.model === route.model
+      const currentEffort = currentModel ? active.reasoningEffort : undefined
+      return {
+        toast: toast('info', TOAST.modelEffort),
+        card: {
+          type: 'raw',
+          data: modelEffortCard({
+            route: formatRoute(route),
+            currentModel,
+            ...currentEffort === undefined ? {} : { current: currentEffort },
+            ...reasoning.defaultEffort === undefined ? {} : { defaultEffort: reasoning.defaultEffort },
+            efforts: reasoning.efforts,
+            valueFor: effort => marked({
+              kind: MODEL_ACTION,
+              ...subject,
+              route: serializeRoute(route),
+              effort,
+            }),
+            back: marked({ kind: MODEL_ACTION, ...subject, back: true }),
+          }),
+        },
+      }
+    }
+    if (
+      pick.effort !== undefined && pick.effort !== ''
+      && reasoning !== undefined && !reasoning.efforts.some(effort => effort.id === pick.effort)
+    ) {
+      const active = chatModels.routeFor(pick.key)
+      const currentModel = active?.provider === route.provider && active.model === route.model
+      const currentEffort = currentModel ? active.reasoningEffort : undefined
+      return {
+        toast: toast('error', TOAST.modelEffortGone),
+        card: {
+          type: 'raw',
+          data: modelEffortCard({
+            route: formatRoute(route),
+            currentModel,
+            ...currentEffort === undefined ? {} : { current: currentEffort },
+            ...reasoning.defaultEffort === undefined ? {} : { defaultEffort: reasoning.defaultEffort },
+            efforts: reasoning.efforts,
+            valueFor: effort => marked({
+              kind: MODEL_ACTION,
+              ...subject,
+              route: serializeRoute(route),
+              effort,
+            }),
+            back: marked({ kind: MODEL_ACTION, ...subject, back: true }),
+          }),
+        },
+      }
+    }
+    const target: ModelRoute = pick.effort === undefined || pick.effort === ''
+      ? route
+      : { ...route, reasoningEffort: pick.effort }
     const release = releaseFor(pick.key)
-    const result = route === undefined
-      ? await chatModels.reset(pick.key)
-      : await chatModels.set(pick.key, route)
+    const result = await chatModels.set(pick.key, target)
     if (result.changed) await release()
-    const painted = modelPickerCard(pick, await modelCatalog(), chatModels.routeFor(pick.key), deploymentRoute())
     return {
       toast: toast(
         result.changed ? 'success' : 'info',
-        !result.changed ? TOAST.modelUnchanged : route === undefined ? TOAST.modelReset : TOAST.modelSwitched,
+        !result.changed
+          ? TOAST.modelUnchanged
+          : pick.effort === undefined ? TOAST.modelSwitched : TOAST.modelEffortSwitched,
       ),
-      card: { type: 'raw', data: painted },
+      card: { type: 'raw', data: await repaint() },
     }
   }
 

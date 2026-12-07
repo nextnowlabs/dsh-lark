@@ -34,6 +34,13 @@ export interface ModelActionValue extends ConversationSubject {
   readonly kind: typeof MODEL_ACTION
   /** The route to switch to; absent means "back to the deployment default". */
   readonly route?: string | undefined
+  /**
+   * The thinking intensity a route row follows. Absent on the model list;
+   * present on an effort row, with `''` meaning the model's own default.
+   */
+  readonly effort?: string | undefined
+  /** Return to the model list without changing anything. */
+  readonly back?: true | undefined
 }
 
 /**
@@ -49,6 +56,8 @@ export function modelActionValue(value: unknown): ModelActionValue | undefined {
   if (typeof record.chatType !== 'string') return undefined
   if (record.owner !== undefined && typeof record.owner !== 'string') return undefined
   if (record.route !== undefined && typeof record.route !== 'string') return undefined
+  if (record.effort !== undefined && typeof record.effort !== 'string') return undefined
+  if (record.back !== undefined && record.back !== true) return undefined
   return {
     kind: MODEL_ACTION,
     key: record.key,
@@ -56,6 +65,8 @@ export function modelActionValue(value: unknown): ModelActionValue | undefined {
     chatType: record.chatType,
     ...record.owner === undefined ? {} : { owner: record.owner },
     ...record.route === undefined ? {} : { route: record.route },
+    ...record.effort === undefined ? {} : { effort: record.effort },
+    ...record.back === true ? { back: true } : {},
   }
 }
 
@@ -66,6 +77,8 @@ const DEFAULT_MARKER = ''
 export interface ModelRoute {
   readonly provider: string
   readonly model: string
+  /** Adapter-owned thinking intensity, when this conversation chose one. */
+  readonly reasoningEffort?: string | undefined
 }
 
 /** One advertised model, as the host llm registry lists it. */
@@ -73,6 +86,19 @@ export interface CatalogEntry {
   readonly provider: string
   readonly id: string
   readonly name: string
+}
+
+/** One selectable thinking intensity, as the model's adapter names it. */
+export interface ReasoningEffort {
+  readonly id: string
+  readonly name: string
+  readonly description?: string | undefined
+}
+
+/** What one model supports for thinking intensity. */
+export interface ModelReasoning {
+  readonly efforts: readonly ReasoningEffort[]
+  readonly defaultEffort?: string | undefined
 }
 
 /**
@@ -84,7 +110,10 @@ export function formatRoute(options: HostAgentOptions): string {
   const parts = [options.provider, options.model].filter(
     (part): part is string => part !== undefined && part !== '',
   )
-  return parts.length === 0 ? '宿主默认' : parts.join('/')
+  const route = parts.length === 0 ? '宿主默认' : parts.join('/')
+  return options.reasoningEffort === undefined || options.reasoningEffort === ''
+    ? route
+    : `${route} · ${options.reasoningEffort}`
 }
 
 /**
@@ -92,8 +121,18 @@ export function formatRoute(options: HostAgentOptions): string {
  * apart, so the provider half must not contain one — and host provider route
  * keys do not, while model ids (`org/model` styles) may.
  */
-function serializeRoute(route: ModelRoute): string {
-  return `${route.provider}/${route.model}`
+export function serializeRoute(route: ModelRoute): string {
+  if (route.reasoningEffort === undefined || route.reasoningEffort === '') {
+    return `${route.provider}/${route.model}`
+  }
+  // The legacy form stays readable for the common case; a route carrying a
+  // thinking intensity is JSON so a model id containing the old delimiters
+  // cannot be misread as one.
+  return JSON.stringify({
+    provider: route.provider,
+    model: route.model,
+    reasoningEffort: route.reasoningEffort,
+  })
 }
 
 /**
@@ -102,6 +141,23 @@ function serializeRoute(route: ModelRoute): string {
  * @returns the route, treating everything after the first `/` as the model id.
  */
 export function parseRoute(entry: string): ModelRoute | undefined {
+  if (entry.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(entry) as Record<string, unknown>
+      if (typeof parsed.provider !== 'string' || typeof parsed.model !== 'string') return undefined
+      if (typeof parsed.reasoningEffort !== 'string' && parsed.reasoningEffort !== undefined) return undefined
+      if (parsed.provider === '' || parsed.model === '') return undefined
+      return {
+        provider: parsed.provider,
+        model: parsed.model,
+        ...parsed.reasoningEffort === undefined || parsed.reasoningEffort === ''
+          ? {}
+          : { reasoningEffort: parsed.reasoningEffort },
+      }
+    } catch {
+      return undefined
+    }
+  }
   const separator = entry.indexOf('/')
   if (separator <= 0 || separator === entry.length - 1) return undefined
   return { provider: entry.slice(0, separator), model: entry.slice(separator + 1) }
@@ -216,6 +272,11 @@ export function modelPickerCard(
   catalog: readonly CatalogEntry[],
   current: ModelRoute | undefined,
   deploymentRoute: string,
+  effort?: {
+    readonly current?: string | undefined
+    readonly defaultEffort?: string | undefined
+    readonly value: object
+  } | undefined,
 ): object {
   const shown = catalog.slice(0, PICKER_ROWS)
   // Marked per rendering: a picker card stays in the chat, and switching back
@@ -238,9 +299,15 @@ export function modelPickerCard(
       value: pick(serializeRoute({ provider: entry.provider, model: entry.id })),
     })),
     hidden: catalog.length - shown.length,
+    ...effort === undefined ? {} : { effort },
     // Nothing to reset to when the conversation is already on the default.
     ...current === undefined ? {} : { reset: pick() },
   })
+}
+
+/** One level's display name, falling back to its opaque id. */
+function effortName(reasoning: ModelReasoning, id: string): string {
+  return reasoning.efforts.find(effort => effort.id === id)?.name ?? id
 }
 
 /** What {@link runModelCommand} needs from the bridge. */
@@ -251,6 +318,8 @@ export interface ModelCommandPorts {
   readonly deploymentRoute: () => string
   /** Awaited after a change, before the reply; releases the conversation's agent. */
   readonly release: () => Promise<void>
+  /** One exact route's thinking intensities, when its adapter names any. */
+  readonly reasoningFor?: ((route: ModelRoute) => Promise<ModelReasoning | undefined>) | undefined
 }
 
 /**
@@ -315,7 +384,27 @@ export async function runModelCommand(
 
   if (verb === undefined) {
     const catalog = await ports.catalog()
-    return { card: modelPickerCard(subject, catalog, currentRoute, ports.deploymentRoute()) }
+    const reasoning = currentRoute === undefined
+      ? undefined
+      : await ports.reasoningFor?.(currentRoute)
+    const effort = currentRoute === undefined || reasoning === undefined
+      ? undefined
+      : {
+          ...currentRoute.reasoningEffort === undefined
+            ? reasoning.defaultEffort === undefined
+              ? {}
+              : { defaultEffort: effortName(reasoning, reasoning.defaultEffort) }
+            : { current: effortName(reasoning, currentRoute.reasoningEffort) },
+          value: marked({
+            kind: MODEL_ACTION,
+            key: subject.key,
+            chatId: subject.chatId,
+            chatType: subject.chatType,
+            ...subject.owner === undefined ? {} : { owner: subject.owner },
+            route: serializeRoute(currentRoute),
+          }),
+        }
+    return { card: modelPickerCard(subject, catalog, currentRoute, ports.deploymentRoute(), effort) }
   }
 
   if (verb === 'reset') {

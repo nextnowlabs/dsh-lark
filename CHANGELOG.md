@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1 — 2026-12-07
+
+### Added
+- `/model` 选择支持思考强度的模型时会先打开强度面板：列出适配器声明的档位与默认档，选档后才记录模型；卡片也会为当前模型提供“思考强度”行，可以不改模型直接调整。路由把 `reasoningEffort` 一并持久化（无强度时仍是旧的 `provider/model` 字符串，有强度时是 JSON 记录），下一条消息通过 `agentOptions` 与 `agent.model.select()` 生效，网页端/命令行选择的强度同样不会被普通消息覆盖。
+
 ## 0.3.0 — 2026-12-07
 
 Ported to DeepSeek Harness `0.2.3-alpha.4`. Every host contract this channel

@@ -1,7 +1,7 @@
 {
   "name": "@nextnowlabs/dsh-lark",
   "description": "Lark/Feishu IM bot channel for DeepSeek Harness: chats drive agents, replies and approvals return as messages and cards",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "keywords": [
     "dsh",

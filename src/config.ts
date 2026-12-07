@@ -80,10 +80,12 @@ export interface Config {
    */
   chatWorkspaces?: Record<string, string>
   /**
-   * Managed state, not configuration: the `provider/model` route each
-   * conversation asked for via `/model use`, keyed by conversation key, with
-   * the same empty-string default marker and the same seed-only role as
-   * {@link chatWorkspaces}.
+   * Managed state, not configuration: the route each conversation asked for
+   * via `/model`, keyed by conversation key, with the same empty-string default
+   * marker and the same seed-only role as {@link chatWorkspaces}. A route
+   * without a thinking intensity is the historical `provider/model` string; one
+   * with an intensity is a JSON record naming `provider`, `model`, and
+   * `reasoningEffort`, so a model id can never be mistaken for a delimiter.
    */
   chatModels?: Record<string, string>
   /**

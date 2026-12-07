@@ -6,6 +6,7 @@ import {
   parseRoute,
   resolveRouteInput,
   runModelCommand,
+  serializeRoute,
 } from '../src/model.ts'
 import type { CatalogEntry } from '../src/model.ts'
 import { readMeters, renderStatusCard, STATUS_ACTION } from '../src/status.ts'
@@ -49,12 +50,17 @@ function createPorts(entries: readonly CatalogEntry[] = catalog) {
 describe('routes', () => {
   it('formats full, partial, and absent selections', () => {
     expect(formatRoute({ provider: 'deepseek', model: 'deepseek-chat' })).toBe('deepseek/deepseek-chat')
+    expect(formatRoute({ provider: 'deepseek', model: 'deepseek-reasoner', reasoningEffort: 'high' }))
+      .toBe('deepseek/deepseek-reasoner · high')
     expect(formatRoute({ model: 'deepseek-chat' })).toBe('deepseek-chat')
     expect(formatRoute({})).toBe('宿主默认')
   })
 
   it('parses at the FIRST slash, so org/model ids survive the round trip', () => {
     expect(parseRoute('pi/org/shared-model')).toEqual({ provider: 'pi', model: 'org/shared-model' })
+    const effortful = { provider: 'deepseek', model: 'deepseek-reasoner', reasoningEffort: 'high' }
+    expect(parseRoute(serializeRoute(effortful))).toEqual(effortful)
+    expect(serializeRoute(effortful)).toContain('"reasoningEffort":"high"')
     expect(parseRoute('no-slash')).toBeUndefined()
     expect(parseRoute('/leading')).toBeUndefined()
     expect(parseRoute('trailing/')).toBeUndefined()
@@ -98,6 +104,29 @@ describe('ChatModels', () => {
       { chatModels: { chat: 'deepseek/deepseek-reasoner' } },
       { chatModels: { chat: '' } },
     ])
+  })
+
+  it('round-trips an explicit thinking intensity through the durable map', async () => {
+    const { store, patches } = createStore({ entries: { chat: serializeRoute({
+      provider: 'deepseek',
+      model: 'deepseek-reasoner',
+      reasoningEffort: 'high',
+    }) } })
+    expect(store.routeFor('chat')).toEqual({
+      provider: 'deepseek',
+      model: 'deepseek-reasoner',
+      reasoningEffort: 'high',
+    })
+    await store.set('chat', {
+      provider: 'deepseek',
+      model: 'deepseek-reasoner',
+      reasoningEffort: 'low',
+    })
+    expect(patches).toEqual([{ chatModels: { chat: serializeRoute({
+      provider: 'deepseek',
+      model: 'deepseek-reasoner',
+      reasoningEffort: 'low',
+    }) } }])
   })
 
   it('reports once when switches are not durable', async () => {

@@ -217,7 +217,11 @@ export interface HostAgent {
    */
   readonly model?: {
     /** The recorded choice, or undefined when nothing has selected or run yet. */
-    readonly current?: () => { readonly provider: string; readonly model: string } | undefined
+    readonly current?: () => {
+      readonly provider: string
+      readonly model: string
+      readonly reasoningEffort?: string | undefined
+    } | undefined
     /** Record a choice for the next step; a no-op when it already matches. */
     readonly select: (selection: {
       readonly provider: string
@@ -275,6 +279,8 @@ export interface HostAgentHandle {
 export interface HostAgentOptions {
   readonly provider?: string | undefined
   readonly model?: string | undefined
+  /** Adapter-owned thinking intensity, or the provider's default when absent. */
+  readonly reasoningEffort?: string | undefined
 }
 
 /** One persisted session's header, as this plugin's lookup reads it. */
@@ -532,6 +538,27 @@ export interface HostLlmModel {
   readonly name: string
 }
 
+/** One thinking intensity an adapter exposes for one exact model. */
+export interface HostReasoningEffort {
+  readonly id: string
+  readonly name: string
+  readonly description?: string | undefined
+}
+
+/** Selectable thinking intensities for one exact model route. */
+export interface HostModelReasoning {
+  readonly efforts: readonly HostReasoningEffort[]
+  readonly defaultEffort?: string | undefined
+}
+
+/** Exact-model metadata this channel reads, from `resolveModelInfo`. */
+export interface HostResolvedModel {
+  readonly provider?: string
+  readonly id?: string
+  readonly name?: string
+  readonly reasoning?: HostModelReasoning | undefined
+}
+
 /**
  * The `llm` adapter registry (subset of the host `LlmRuntime`). Listing is
  * advisory by the host's own contract — adapters may accept model ids they do
@@ -540,6 +567,16 @@ export interface HostLlmModel {
 export interface HostLlm {
   listProviders(): HostLlmProvider[]
   listModels(provider: string): Promise<readonly HostLlmModel[]>
+  /**
+   * Resolve one exact route's adapter metadata. Optional because an older host
+   * simply has no such method; the picker then switches a model without
+   * offering its thinking intensities rather than refusing the switch.
+   */
+  resolveModelInfo?(
+    provider: string,
+    model: string,
+    signal?: AbortSignal,
+  ): Promise<HostResolvedModel>
 }
 
 /** The `agentDefaultModel` service (subset of `AgentDefaultModelConfig`). */
